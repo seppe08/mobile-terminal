@@ -12,6 +12,12 @@ import android.view.Gravity
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import android.widget.Toast
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -41,12 +47,21 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,17 +72,27 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -75,10 +100,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.seppe.mobileterminal.R
 import com.seppe.mobileterminal.ssh.ConnectionProfile
 import com.seppe.mobileterminal.ssh.ConnectionState
-import com.seppe.mobileterminal.ui.theme.TerminalColors
+import com.seppe.mobileterminal.ssh.buildAnsiAnnotatedString
+import com.seppe.mobileterminal.ui.theme.LocalTerminalPalette
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 @Composable
 fun TerminalScreen(
@@ -86,7 +114,22 @@ fun TerminalScreen(
     profile: ConnectionProfile,
     connectionState: ConnectionState
 ) {
+    val palette = LocalTerminalPalette.current
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val haptics = LocalHapticFeedback.current
+
     val outputText by viewModel.outputText.collectAsState()
+    val ansiOutput by viewModel.ansiOutput.collectAsState()
+    val remoteCwd by viewModel.remoteCwd.collectAsState()
+    val commandHistory by viewModel.commandHistory.collectAsState()
+    val availableThemes by viewModel.availableThemes.collectAsState()
+    val fontSizeSp by viewModel.fontSizeSp.collectAsState()
+    val customFonts by viewModel.customFonts.collectAsState()
+    val activeFontId by viewModel.activeFontId.collectAsState()
+    val activeTypeface by viewModel.activeTypeface.collectAsState()
+    val snippets by viewModel.snippets.collectAsState()
+
     val composerText by viewModel.composerText.collectAsState()
     val composerSync by viewModel.composerSync.collectAsState()
     val pathSuggestions by viewModel.pathSuggestions.collectAsState()
@@ -95,7 +138,14 @@ fun TerminalScreen(
     val isPasswordMode by viewModel.isPasswordMode.collectAsState()
     val autoPasswordDetected by viewModel.passwordPromptDetected.collectAsState()
 
+    var showMenu by remember { mutableStateOf(false) }
+    var showHistorySheet by remember { mutableStateOf(false) }
+    var showThemeSheet by remember { mutableStateOf(false) }
+    var showFontSheet by remember { mutableStateOf(false) }
+    var showSnippetsSheet by remember { mutableStateOf(false) }
+
     val isConnected = connectionState is ConnectionState.Connected
+    val isConnecting = connectionState is ConnectionState.Connecting
     val outputScroll = rememberScrollState()
     val coroutineScope = rememberCoroutineScope()
     val screenHeight = LocalConfiguration.current.screenHeightDp.dp
@@ -103,21 +153,80 @@ fun TerminalScreen(
     val textMeasurer = rememberTextMeasurer()
 
     // Compact proportional sizing: sleek extra-key strip (~5.5% height), composer capped at 20%.
-    val keyStripHeight = (screenHeight * 0.055f).coerceIn(40.dp, 50.dp)
+    val keyStripHeight = (screenHeight * 0.055f).coerceIn(42.dp, 52.dp)
     val maxComposerHeight = (screenHeight * 0.20f).coerceIn(110.dp, 184.dp)
 
-    val outputTextStyle = remember {
-        TextStyle(
-            fontFamily = FontFamily.Monospace,
-            fontSize = 13.sp,
-            lineHeight = 18.sp
-        )
-    }
-    val charMetrics = remember(textMeasurer, outputTextStyle) {
-        textMeasurer.measure(text = "M", style = outputTextStyle).size
+    // Use the baked-in Maple Mono NF (Regular + SemiBold) by default, or the user's imported
+    // .ttf/.otf font. Both rendering and PTY column measurement share the exact same Typeface.
+    val terminalTypeface = activeTypeface
+    val terminalFontFamily = remember(activeFontId, terminalTypeface) {
+        if (activeFontId == AppPreferences.DEFAULT_FONT_ID) {
+            FontFamily(
+                Font(R.font.maple_mono_nf_regular, weight = FontWeight.Normal),
+                Font(R.font.maple_mono_nf_semibold, weight = FontWeight.Bold)
+            )
+        } else {
+            FontFamily(terminalTypeface)
+        }
     }
 
-    // Only auto-scroll if the user is already near the bottom, so reading logs stays steady.
+    val lineHeightSp = (fontSizeSp * 1.38f)
+    val outputTextStyle = remember(fontSizeSp, terminalFontFamily) {
+        TextStyle(
+            fontFamily = terminalFontFamily,
+            fontSize = fontSizeSp.sp,
+            lineHeight = lineHeightSp.sp
+        )
+    }
+    // Measure using the exact same Typeface instance that renders the terminal output so
+    // calculated PTY columns match the visible screen width sub-pixel for sub-pixel.
+    val charWidthPx = remember(terminalTypeface, density, fontSizeSp) {
+        val paint = android.text.TextPaint().apply {
+            typeface = terminalTypeface
+            textSize = with(density) { fontSizeSp.sp.toPx() }
+        }
+        (paint.measureText("0123456789".repeat(4)) / 40f).coerceAtLeast(1f)
+    }
+    val charHeightPx = remember(textMeasurer, outputTextStyle) {
+        textMeasurer.measure(
+            text = "Mg",
+            style = outputTextStyle,
+            softWrap = false,
+            maxLines = 1
+        ).size.height.toFloat().coerceAtLeast(1f)
+    }
+    var outputBoxWidthPx by remember { mutableIntStateOf(0) }
+    var outputBoxHeightPx by remember { mutableIntStateOf(0) }
+
+    // Recompute PTY cols/rows whenever EITHER the box dimensions OR the font size change.
+    LaunchedEffect(outputBoxWidthPx, outputBoxHeightPx, charWidthPx, charHeightPx) {
+        if (outputBoxWidthPx <= 0 || outputBoxHeightPx <= 0) return@LaunchedEffect
+        val horizontalPadPx = with(density) { 16.dp.toPx() }
+        val verticalPadPx = with(density) { 16.dp.toPx() }
+        val cols = ((outputBoxWidthPx - horizontalPadPx) / charWidthPx).toInt().coerceIn(20, 240)
+        val rows = ((outputBoxHeightPx - verticalPadPx) / charHeightPx).toInt().coerceIn(6, 120)
+        viewModel.resizePty(cols, rows)
+    }
+
+    // Parse SGR color/style codes with the active theme palette so theme switches re-color live.
+    // Hide leading `<user>@<host>` prompt prefix since the top bar displays `[Machine] : [user]`.
+    val annotatedOutput = remember(ansiOutput, palette, profile.username) {
+        buildAnsiAnnotatedString(ansiOutput, palette, hidePromptUser = profile.username)
+    }
+
+    // Pulse the status dot smoothly while connecting.
+    val pulseTransition = rememberInfiniteTransition(label = "conn_pulse")
+    val pulseAlpha by pulseTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.3f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 700),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "dot_alpha"
+    )
+
+    // Only auto-scroll if the user is already near the bottom, so reading/selecting logs stays steady.
     val isNearBottom by remember {
         derivedStateOf { outputScroll.maxValue - outputScroll.value < 140 }
     }
@@ -131,10 +240,23 @@ fun TerminalScreen(
     val latestAlt by rememberUpdatedState(altSticky)
     val latestPasswordMode by rememberUpdatedState(isPasswordMode)
 
-    // Hold reference to native EditText so taps anywhere keep Gboard permanently up.
+    // Hold reference to native EditText so composer/strip taps keep Gboard permanently up.
     val editTextHolder = remember { arrayOfNulls<EditText>(1) }
     val suppressWatcher = remember { BooleanArray(1) }
     val lastSyncVersion = remember { IntArray(1) }
+    val clearComposerNow = remember {
+        {
+            editTextHolder[0]?.let { et ->
+                suppressWatcher[0] = true
+                et.clearComposingText()
+                et.editableText?.clear()
+                et.setText("")
+                et.setSelection(0)
+                suppressWatcher[0] = false
+            }
+            Unit
+        }
+    }
     val showKeyboard = remember {
         {
             editTextHolder[0]?.let { et ->
@@ -149,35 +271,80 @@ fun TerminalScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(TerminalColors.Background)
+            .background(palette.background)
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
     ) {
-        // Minimal top status bar: dot, host label, sticky badge, clear & disconnect.
+        // Upgraded status bar: pulsing dot, host + live cwd pill, sticky badge, history & menu.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(TerminalColors.Surface)
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .background(palette.surface)
+                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
                     .size(8.dp)
+                    .alpha(if (isConnecting) pulseAlpha else 1f)
                     .clip(CircleShape)
-                    .background(if (isConnected) TerminalColors.Success else TerminalColors.Error)
+                    .background(
+                        when {
+                            isConnected -> palette.success
+                            isConnecting -> palette.warning
+                            else -> palette.error
+                        }
+                    )
             )
             Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = profile.label,
-                color = TerminalColors.TextPrimary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = profile.label,
+                        color = palette.textPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = " : ",
+                        color = palette.textSecondary,
+                        fontSize = 13.sp,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = profile.username,
+                        color = palette.accent,
+                        fontSize = 13.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1
+                    )
+                }
+                if (isConnected) {
+                    Text(
+                        text = remoteCwd,
+                        color = palette.textSecondary,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.surfaceElevated)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
             if (ctrlSticky || altSticky) {
                 val badge = buildString {
                     if (ctrlSticky) append("CTRL+")
@@ -185,38 +352,142 @@ fun TerminalScreen(
                 }
                 Text(
                     text = badge,
-                    color = TerminalColors.Accent,
-                    fontSize = 11.sp,
+                    color = palette.accent,
+                    fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier
                         .clip(RoundedCornerShape(4.dp))
-                        .background(TerminalColors.AccentContainer)
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .background(palette.accentContainer)
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
                 )
-                Spacer(modifier = Modifier.width(4.dp))
+                Spacer(modifier = Modifier.width(2.dp))
             }
             IconButton(
-                onClick = { viewModel.clearOutput() },
-                modifier = Modifier.size(32.dp)
+                onClick = { showHistorySheet = true },
+                modifier = Modifier.size(34.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.DeleteSweep,
-                    contentDescription = "Clear output",
-                    tint = TerminalColors.TextSecondary,
-                    modifier = Modifier.size(18.dp)
+                    imageVector = Icons.Default.History,
+                    contentDescription = "Command history",
+                    tint = palette.textSecondary,
+                    modifier = Modifier.size(19.dp)
                 )
             }
-            IconButton(
-                onClick = { viewModel.disconnect() },
-                modifier = Modifier.size(32.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.LinkOff,
-                    contentDescription = "Disconnect",
-                    tint = TerminalColors.TextSecondary,
-                    modifier = Modifier.size(18.dp)
-                )
+            Box {
+                IconButton(
+                    onClick = { showMenu = true },
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "Options",
+                        tint = palette.textSecondary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                DropdownMenu(
+                    expanded = showMenu,
+                    onDismissRequest = { showMenu = false },
+                    containerColor = palette.surfaceElevated
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Copy all output", color = palette.textPrimary) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.ContentCopy,
+                                contentDescription = null,
+                                tint = palette.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        enabled = outputText.isNotEmpty(),
+                        onClick = {
+                            showMenu = false
+                            clipboard.setText(AnnotatedString(outputText))
+                            Toast.makeText(context, "Copied terminal output", Toast.LENGTH_SHORT).show()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Clear output", color = palette.textPrimary) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.DeleteSweep,
+                                contentDescription = null,
+                                tint = palette.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        onClick = {
+                            showMenu = false
+                            viewModel.clearOutput()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            val fontLabel = customFonts.firstOrNull { it.id == activeFontId }?.displayName ?: "Maple Mono NF"
+                            Text("Font ($fontLabel · ${fontSizeSp.roundToInt()}sp)", color = palette.textPrimary)
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.TextFields,
+                                contentDescription = null,
+                                tint = palette.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        onClick = {
+                            showMenu = false
+                            showFontSheet = true
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Theme (${palette.displayName})", color = palette.textPrimary) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Palette,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        onClick = {
+                            showMenu = false
+                            showThemeSheet = true
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Quick snippets", color = palette.textPrimary) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Terminal,
+                                contentDescription = null,
+                                tint = palette.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        onClick = {
+                            showMenu = false
+                            showSnippetsSheet = true
+                        }
+                    )
+                    HorizontalDivider(color = palette.border)
+                    DropdownMenuItem(
+                        text = { Text("Disconnect", color = palette.error) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.LinkOff,
+                                contentDescription = null,
+                                tint = palette.error,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        onClick = {
+                            showMenu = false
+                            viewModel.disconnect()
+                        }
+                    )
+                }
             }
         }
 
@@ -227,9 +498,9 @@ fun TerminalScreen(
                     .fillMaxWidth()
                     .background(
                         if (connectionState is ConnectionState.Connecting) {
-                            TerminalColors.Accent.copy(alpha = 0.14f)
+                            palette.accent.copy(alpha = 0.14f)
                         } else {
-                            TerminalColors.Error.copy(alpha = 0.16f)
+                            palette.error.copy(alpha = 0.16f)
                         }
                     )
                     .padding(horizontal = 12.dp, vertical = 4.dp),
@@ -237,15 +508,11 @@ fun TerminalScreen(
             ) {
                 Text(
                     text = when (connectionState) {
-                        is ConnectionState.Connecting -> "Reconnecting to ${connectionState.target}..."
+                        is ConnectionState.Connecting -> "Connecting to ${connectionState.target}..."
                         is ConnectionState.Error -> connectionState.message
                         else -> ""
                     },
-                    color = if (connectionState is ConnectionState.Connecting) {
-                        TerminalColors.Accent
-                    } else {
-                        TerminalColors.Error
-                    },
+                    color = if (connectionState is ConnectionState.Connecting) palette.accent else palette.error,
                     fontSize = 12.sp,
                     fontFamily = FontFamily.Monospace,
                     maxLines = 3,
@@ -254,50 +521,61 @@ fun TerminalScreen(
                 )
                 if (connectionState is ConnectionState.Error) {
                     TextButton(onClick = { viewModel.reconnectLast() }) {
-                        Text("Reconnect", color = TerminalColors.Accent, fontSize = 12.sp)
+                        Text("Reconnect", color = palette.accent, fontSize = 12.sp)
                     }
                     TextButton(onClick = { viewModel.returnToHosts() }) {
-                        Text("Hosts", color = TerminalColors.TextSecondary, fontSize = 12.sp)
+                        Text("Hosts", color = palette.textSecondary, fontSize = 12.sp)
                     }
                 }
             }
         }
 
-        HorizontalDivider(color = TerminalColors.Border, thickness = 1.dp)
+        HorizontalDivider(color = palette.border, thickness = 1.dp)
 
-        // Output area: dynamically fills ALL remaining space above the shrinking composer box.
+        // Output area: smooth native vertical scrolling + unobstructed long-press text selection & copy.
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .background(TerminalColors.Background)
+                .background(palette.background)
                 .onSizeChanged { size ->
-                    val horizontalPadPx = with(density) { 20.dp.roundToPx() }
-                    val verticalPadPx = with(density) { 16.dp.roundToPx() }
-                    val charW = charMetrics.width.coerceAtLeast(1)
-                    val charH = charMetrics.height.coerceAtLeast(1)
-                    val cols = ((size.width - horizontalPadPx) / charW).coerceIn(20, 240)
-                    val rows = ((size.height - verticalPadPx) / charH).coerceIn(6, 120)
-                    viewModel.resizePty(cols, rows)
+                    outputBoxWidthPx = size.width
+                    outputBoxHeightPx = size.height
                 }
-                .clickable { showKeyboard() }
         ) {
-            SelectionContainer {
+            if (ansiOutput.isEmpty()) {
                 val placeholderText = when (connectionState) {
-                    is ConnectionState.Connected -> "Connected to ${profile.endpoint}\nWaiting for output..."
-                    is ConnectionState.Connecting -> "Connecting to ${profile.endpoint}..."
-                    is ConnectionState.Error -> "Not connected to ${profile.endpoint}\n${connectionState.message}"
-                    else -> "Disconnected from ${profile.endpoint}"
+                    is ConnectionState.Connected -> "Waiting for output..."
+                    is ConnectionState.Connecting -> "Connecting to ${profile.label}..."
+                    is ConnectionState.Error -> "Not connected\n${connectionState.message}"
+                    else -> "Disconnected"
                 }
                 Text(
-                    text = outputText.ifEmpty { placeholderText },
-                    color = if (outputText.isEmpty()) TerminalColors.TextSecondary else TerminalColors.TextPrimary,
+                    text = placeholderText,
+                    color = palette.textSecondary,
                     style = outputTextStyle,
                     modifier = Modifier
                         .fillMaxSize()
-                        .verticalScroll(outputScroll)
-                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .padding(horizontal = 8.dp, vertical = 8.dp)
                 )
+            } else {
+                // Placing verticalScroll inside SelectionContainer lets long-press drag selection
+                // and native Copy/Select All work reliably without a competing clickable handler.
+                SelectionContainer(modifier = Modifier.fillMaxSize()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(outputScroll)
+                            .padding(horizontal = 8.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = annotatedOutput,
+                            color = palette.textPrimary,
+                            style = outputTextStyle,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
             }
 
             if (!isNearBottom && outputText.isNotEmpty()) {
@@ -306,9 +584,10 @@ fun TerminalScreen(
                         .align(Alignment.BottomEnd)
                         .padding(10.dp)
                         .clip(RoundedCornerShape(16.dp))
-                        .background(TerminalColors.SurfaceElevated.copy(alpha = 0.95f))
-                        .border(1.dp, TerminalColors.Border, RoundedCornerShape(16.dp))
+                        .background(palette.surfaceElevated.copy(alpha = 0.96f))
+                        .border(1.dp, palette.border, RoundedCornerShape(16.dp))
                         .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             coroutineScope.launch {
                                 outputScroll.animateScrollTo(outputScroll.maxValue)
                             }
@@ -319,27 +598,28 @@ fun TerminalScreen(
                     Icon(
                         imageVector = Icons.Default.ArrowDownward,
                         contentDescription = "Jump to bottom",
-                        tint = TerminalColors.Accent,
+                        tint = palette.accent,
                         modifier = Modifier.size(14.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = "Latest",
-                        color = TerminalColors.TextPrimary,
-                        fontSize = 11.sp
+                        color = palette.textPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
                     )
                 }
             }
         }
 
-        HorizontalDivider(color = TerminalColors.Border, thickness = 1.dp)
+        HorizontalDivider(color = palette.border, thickness = 1.dp)
 
         // Compact horizontal path suggestion strip shown after pressing Tab with multiple matches.
         if (pathSuggestions.isNotEmpty()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(TerminalColors.SurfaceElevated)
+                    .background(palette.surfaceElevated)
                     .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -355,13 +635,14 @@ fun TerminalScreen(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(TerminalColors.Background)
+                                .background(palette.background)
                                 .border(
                                     width = 1.dp,
-                                    color = if (isDir) TerminalColors.Accent.copy(alpha = 0.6f) else TerminalColors.Border,
+                                    color = if (isDir) palette.accent.copy(alpha = 0.65f) else palette.border,
                                     shape = RoundedCornerShape(6.dp)
                                 )
                                 .clickable {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     viewModel.applySuggestion(entry)
                                     showKeyboard()
                                 }
@@ -369,7 +650,7 @@ fun TerminalScreen(
                         ) {
                             Text(
                                 text = entry,
-                                color = if (isDir) TerminalColors.Accent else TerminalColors.TextPrimary,
+                                color = if (isDir) palette.accent else palette.textPrimary,
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 12.sp,
                                 maxLines = 1,
@@ -388,28 +669,25 @@ fun TerminalScreen(
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Dismiss suggestions",
-                        tint = TerminalColors.TextSecondary,
+                        tint = palette.textSecondary,
                         modifier = Modifier.size(16.dp)
                     )
                 }
             }
-            HorizontalDivider(color = TerminalColors.Border, thickness = 0.5.dp)
+            HorizontalDivider(color = palette.border, thickness = 0.5.dp)
         }
 
-        // Command composer box: native EditText for rock-solid Gboard compatibility:
-        // - Shrinks to 1 row when empty, grows up to 4 rows (max 20%), scrolls internally after 4
-        //   while keeping the cursor on the active row.
-        // - Disables Gboard autocorrect & personalized learning via VISIBLE_PASSWORD/PASSWORD.
-        // - Intercepts sticky Ctrl/Alt right inside TextWatcher without erasing typed text.
+        // Refined pill-style command composer using native EditText for rock-solid Gboard compatibility.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(TerminalColors.Surface)
+                .background(palette.surface)
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.Bottom
         ) {
             IconButton(
                 onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     viewModel.toggleManualPasswordMode()
                     showKeyboard()
                 },
@@ -419,9 +697,9 @@ fun TerminalScreen(
                     imageVector = if (isPasswordMode) Icons.Default.Lock else Icons.Default.LockOpen,
                     contentDescription = "Password mode",
                     tint = when {
-                        autoPasswordDetected -> TerminalColors.Warning
-                        isPasswordMode -> TerminalColors.Accent
-                        else -> TerminalColors.TextSecondary
+                        autoPasswordDetected -> palette.warning
+                        isPasswordMode -> palette.accent
+                        else -> palette.textSecondary
                     },
                     modifier = Modifier.size(18.dp)
                 )
@@ -431,26 +709,30 @@ fun TerminalScreen(
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 38.dp, max = maxComposerHeight)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(TerminalColors.Background)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(palette.background)
                     .border(
-                        width = 1.dp,
-                        color = if (isPasswordMode) TerminalColors.Warning else TerminalColors.Border,
-                        shape = RoundedCornerShape(8.dp)
+                        width = if (isPasswordMode || ctrlSticky || altSticky) 1.25.dp else 1.dp,
+                        color = when {
+                            isPasswordMode -> palette.warning
+                            ctrlSticky || altSticky -> palette.accent
+                            else -> palette.border
+                        },
+                        shape = RoundedCornerShape(18.dp)
                     )
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
                 AndroidView(
                     modifier = Modifier.fillMaxWidth(),
-                    factory = { context ->
-                        EditText(context).apply {
+                    factory = { ctx ->
+                        EditText(ctx).apply {
                             editTextHolder[0] = this
                             background = null
                             setPadding(0, 2, 0, 2)
-                            setTextColor(TerminalColors.TextPrimary.toArgb())
-                            setHintTextColor(TerminalColors.TextSecondary.toArgb())
-                            typeface = Typeface.MONOSPACE
+                            setTextColor(palette.textPrimary.toArgb())
+                            setHintTextColor(palette.textSecondary.toArgb())
+                            typeface = terminalTypeface
                             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                             gravity = Gravity.START or Gravity.CENTER_VERTICAL
                             minLines = 1
@@ -480,8 +762,6 @@ fun TerminalScreen(
                                     count: Int
                                 ) {
                                     if (suppressWatcher[0] || s == null) return
-                                    // When sticky Ctrl/Alt is armed, intercept the exact inserted
-                                    // character and remove only that character from the composer.
                                     if ((latestCtrl || latestAlt) && count == 1 && before == 0) {
                                         val ch = s[start]
                                         suppressWatcher[0] = true
@@ -501,10 +781,10 @@ fun TerminalScreen(
                                     actionId == EditorInfo.IME_ACTION_DONE
                                 ) {
                                     viewModel.sendCurrentCommand()
-                                    // Keep focus and Gboard permanently open after sending.
+                                    clearComposerNow()
                                     post {
                                         requestFocus()
-                                        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                                        val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
                                         imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
                                     }
                                     true
@@ -515,13 +795,17 @@ fun TerminalScreen(
 
                             post {
                                 requestFocus()
-                                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                                val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
                                 imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
                             }
                         }
                     },
                     update = { et ->
                         editTextHolder[0] = et
+                        et.setTextColor(palette.textPrimary.toArgb())
+                        if (et.typeface != terminalTypeface) {
+                            et.typeface = terminalTypeface
+                        }
 
                         val desiredType = commandInputType(latestPasswordMode)
                         if (et.inputType != desiredType) {
@@ -531,7 +815,7 @@ fun TerminalScreen(
                             et.imeOptions = EditorInfo.IME_ACTION_SEND or
                                 EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or
                                 EditorInfo.IME_FLAG_NO_EXTRACT_UI
-                            et.typeface = Typeface.MONOSPACE
+                            et.typeface = terminalTypeface
                             et.transformationMethod = if (latestPasswordMode) {
                                 PasswordTransformationMethod.getInstance()
                             } else {
@@ -546,30 +830,34 @@ fun TerminalScreen(
                         }
 
                         et.hint = when {
-                            ctrlSticky && altSticky -> "Tap next key for Ctrl+Alt+..."
-                            ctrlSticky -> "Tap next key for Ctrl+..."
-                            altSticky -> "Tap next key for Alt+..."
+                            ctrlSticky && altSticky -> "Tap key for Ctrl+Alt+..."
+                            ctrlSticky -> "Tap key for Ctrl+..."
+                            altSticky -> "Tap key for Alt+..."
                             isPasswordMode -> "Enter password..."
                             else -> "Type command..."
                         }
                         et.setHintTextColor(
-                            if (ctrlSticky || altSticky) {
-                                TerminalColors.Accent.toArgb()
-                            } else {
-                                TerminalColors.TextSecondary.toArgb()
-                            }
+                            if (ctrlSticky || altSticky) palette.accent.toArgb() else palette.textSecondary.toArgb()
                         )
 
-                        // Sync programmatic text changes (Tab completion, chip tap, or Send clear).
                         val sync = composerSync
                         if (sync != null && sync.version != lastSyncVersion[0]) {
                             lastSyncVersion[0] = sync.version
                             suppressWatcher[0] = true
-                            et.setText(sync.text)
-                            et.setSelection(sync.cursor.coerceIn(0, et.text.length))
+                            et.clearComposingText()
+                            if (sync.text.isEmpty()) {
+                                et.editableText?.clear()
+                                et.setText("")
+                                et.setSelection(0)
+                            } else {
+                                et.setText(sync.text)
+                                et.setSelection(sync.cursor.coerceIn(0, et.text.length))
+                            }
                             suppressWatcher[0] = false
                         } else if (composerText.isEmpty() && et.text.isNotEmpty()) {
                             suppressWatcher[0] = true
+                            et.clearComposingText()
+                            et.editableText?.clear()
                             et.setText("")
                             suppressWatcher[0] = false
                         }
@@ -581,86 +869,215 @@ fun TerminalScreen(
 
             IconButton(
                 onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     viewModel.sendCurrentCommand()
+                    clearComposerNow()
                     showKeyboard()
                 },
                 enabled = isConnected,
                 modifier = Modifier
                     .size(38.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(
-                        if (isConnected) TerminalColors.AccentContainer else TerminalColors.SurfaceElevated
-                    )
+                    .clip(CircleShape)
+                    .background(if (isConnected) palette.accentContainer else palette.surfaceElevated)
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.Send,
                     contentDescription = "Send command",
-                    tint = if (isConnected) TerminalColors.Accent else TerminalColors.TextSecondary,
+                    tint = if (isConnected) palette.accent else palette.textSecondary,
                     modifier = Modifier.size(18.dp)
                 )
             }
         }
 
-        // Swipeable 10% extra-key strip sitting flush above Gboard.
-        // Page 1 holds only the core missing keys + sticky Ctrl & Alt.
-        val pagerState = rememberPagerState(pageCount = { 1 })
-        Box(
+        // 2-page swipeable compact extra-key strip sitting flush above Gboard:
+        // Page 1: Sticky Ctrl/Alt + Esc, Tab (path suggestions), arrow keys.
+        // Page 2: Customizable 1-tap quick-snippet chips.
+        val pagerState = rememberPagerState(pageCount = { 2 })
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(keyStripHeight)
-                .background(TerminalColors.Surface)
-                .border(width = 0.5.dp, color = TerminalColors.Border)
+                .background(palette.surface)
+                .border(width = 0.5.dp, color = palette.border)
         ) {
             HorizontalPager(
                 state = pagerState,
-                modifier = Modifier.fillMaxSize()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    StripKeyChip(
-                        label = "Ctrl",
-                        active = ctrlSticky,
-                        modifier = Modifier.weight(1.2f),
-                        onClick = {
-                            viewModel.toggleCtrl()
-                            showKeyboard()
-                        }
-                    )
-                    StripKeyChip(
-                        label = "Alt",
-                        active = altSticky,
-                        modifier = Modifier.weight(1.2f),
-                        onClick = {
-                            viewModel.toggleAlt()
-                            showKeyboard()
-                        }
-                    )
-                    SpecialKey.entries.forEach { key ->
-                        val isTextKey = key == SpecialKey.ESC || key == SpecialKey.TAB
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(keyStripHeight)
+            ) { page ->
+                if (page == 0) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         StripKeyChip(
-                            label = key.label,
-                            active = false,
-                            modifier = Modifier.weight(if (isTextKey) 1.2f else 0.9f),
+                            label = "Ctrl",
+                            active = ctrlSticky,
+                            modifier = Modifier.weight(1.2f),
                             onClick = {
-                                if (key == SpecialKey.TAB) {
-                                    val cursor = editTextHolder[0]?.selectionStart
-                                        ?.coerceAtLeast(0) ?: composerText.length
-                                    viewModel.handleTabKey(cursor)
-                                } else {
-                                    viewModel.sendSpecialKey(key)
-                                }
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.toggleCtrl()
                                 showKeyboard()
                             }
                         )
+                        StripKeyChip(
+                            label = "Alt",
+                            active = altSticky,
+                            modifier = Modifier.weight(1.2f),
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.toggleAlt()
+                                showKeyboard()
+                            }
+                        )
+                        SpecialKey.entries.forEach { key ->
+                            val isTextKey = key == SpecialKey.ESC || key == SpecialKey.TAB
+                            StripKeyChip(
+                                label = key.label,
+                                active = false,
+                                modifier = Modifier.weight(if (isTextKey) 1.2f else 0.9f),
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    if (key == SpecialKey.TAB) {
+                                        val cursor = editTextHolder[0]?.selectionStart
+                                            ?.coerceAtLeast(0) ?: composerText.length
+                                        viewModel.handleTabKey(cursor)
+                                    } else {
+                                        viewModel.sendSpecialKey(key)
+                                    }
+                                    showKeyboard()
+                                }
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        snippets.forEach { snippet ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(palette.surfaceElevated)
+                                    .border(1.dp, palette.border, RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        viewModel.insertIntoComposer(snippet)
+                                        showKeyboard()
+                                    }
+                                    .padding(horizontal = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = snippet,
+                                    color = palette.accent,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(palette.background)
+                                .border(1.dp, palette.accent.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                                .clickable { showSnippetsSheet = true }
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = "Manage snippets",
+                                tint = palette.accent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             }
+
+            // Tiny subtle 2-dot indicator so users immediately know the strip is swipeable.
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 3.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                repeat(2) { idx ->
+                    val selected = pagerState.currentPage == idx
+                    Box(
+                        modifier = Modifier
+                            .padding(horizontal = 3.dp)
+                            .width(if (selected) 14.dp else 4.dp)
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(if (selected) palette.accent else palette.border)
+                    )
+                }
+            }
         }
+    }
+
+    if (showHistorySheet) {
+        CommandHistorySheet(
+            history = commandHistory,
+            onSelect = { cmd ->
+                viewModel.insertIntoComposer(cmd)
+                showKeyboard()
+            },
+            onClear = { viewModel.clearCommandHistory() },
+            onDismiss = { showHistorySheet = false }
+        )
+    }
+
+    if (showThemeSheet) {
+        ThemePickerSheet(
+            themes = availableThemes,
+            currentPalette = palette,
+            onSelect = { id -> viewModel.selectTheme(id) },
+            onImportJson = { raw -> viewModel.importThemeJson(raw) },
+            onDeleteTheme = { id -> viewModel.deleteCustomTheme(id) },
+            onDismiss = { showThemeSheet = false }
+        )
+    }
+
+    if (showFontSheet) {
+        FontPickerSheet(
+            customFonts = customFonts,
+            activeFontId = activeFontId,
+            fontSizeSp = fontSizeSp,
+            onAdjustFontSize = { delta -> viewModel.adjustFontSize(delta) },
+            onSelectFont = { id -> viewModel.selectFont(id) },
+            onImportFont = { uri -> viewModel.importFontUri(uri) },
+            onDeleteFont = { id -> viewModel.deleteCustomFont(id) },
+            onDismiss = { showFontSheet = false }
+        )
+    }
+
+    if (showSnippetsSheet) {
+        SnippetsSheet(
+            snippets = snippets,
+            onAdd = { viewModel.addSnippet(it) },
+            onRemove = { viewModel.removeSnippet(it) },
+            onUse = { cmd ->
+                viewModel.insertIntoComposer(cmd)
+                showKeyboard()
+            },
+            onDismiss = { showSnippetsSheet = false }
+        )
     }
 }
 
@@ -670,9 +1087,6 @@ private fun commandInputType(passwordMode: Boolean): Int {
             InputType.TYPE_TEXT_VARIATION_PASSWORD or
             InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
     } else {
-        // VISIBLE_PASSWORD + NO_SUGGESTIONS reliably disables Gboard autocorrect & auto-spacing
-        // while keeping the normal keyboard layout and symbols. Leaving out TYPE_TEXT_FLAG_MULTI_LINE
-        // keeps Gboard's Send key active; setHorizontallyScrolling(false) handles 1->4 row wrapping.
         InputType.TYPE_CLASS_TEXT or
             InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
             InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -686,9 +1100,10 @@ private fun StripKeyChip(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val bg = if (active) TerminalColors.Accent else TerminalColors.SurfaceElevated
-    val fg = if (active) TerminalColors.Background else TerminalColors.TextPrimary
-    val border = if (active) TerminalColors.Accent else TerminalColors.Border
+    val palette = LocalTerminalPalette.current
+    val bg = if (active) palette.accent else palette.surfaceElevated
+    val fg = if (active) palette.background else palette.textPrimary
+    val border = if (active) palette.accent else palette.border
 
     Box(
         modifier = modifier

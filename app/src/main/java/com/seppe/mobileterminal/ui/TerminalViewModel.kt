@@ -1,12 +1,21 @@
 package com.seppe.mobileterminal.ui
 
 import android.app.Application
+import android.graphics.Typeface
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.core.content.res.ResourcesCompat
 import androidx.lifecycle.AndroidViewModel
+import com.seppe.mobileterminal.R
+import java.io.File
 import androidx.lifecycle.viewModelScope
 import com.seppe.mobileterminal.ssh.ConnectionProfile
 import com.seppe.mobileterminal.ssh.ConnectionState
 import com.seppe.mobileterminal.ssh.ProfileStore
 import com.seppe.mobileterminal.ssh.SshSessionManager
+import com.seppe.mobileterminal.ui.theme.RosePinePalette
+import com.seppe.mobileterminal.ui.theme.TerminalPalette
+import com.seppe.mobileterminal.ui.theme.ThemeJsonCodec
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -42,11 +51,62 @@ enum class SpecialKey(val label: String, val sequence: String) {
 
 class TerminalViewModel(application: Application) : AndroidViewModel(application) {
     private val profileStore = ProfileStore(application)
+    private val appPrefs = AppPreferences(application)
+
+    init {
+        SshSessionManager.seedCommandHistory(appPrefs.loadHistory())
+    }
 
     val connectionState: StateFlow<ConnectionState> = SshSessionManager.connectionState
     val activeProfile: StateFlow<ConnectionProfile?> = SshSessionManager.activeProfile
     val outputText: StateFlow<String> = SshSessionManager.outputText
+    val ansiOutput: StateFlow<String> = SshSessionManager.ansiOutput
+    val remoteCwd: StateFlow<String> = SshSessionManager.remoteCwdFlow
+    val commandHistory: StateFlow<List<String>> = SshSessionManager.commandHistory
     val passwordPromptDetected: StateFlow<Boolean> = SshSessionManager.passwordPromptDetected
+
+    private val _customThemes = MutableStateFlow(appPrefs.loadCustomThemes())
+    private val _activeThemeId = MutableStateFlow(appPrefs.loadActiveThemeId())
+
+    val availableThemes: StateFlow<List<TerminalPalette>> = _customThemes
+        .combine(_activeThemeId) { custom, _ -> listOf(RosePinePalette) + custom }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, listOf(RosePinePalette) + _customThemes.value)
+
+    val activePalette: StateFlow<TerminalPalette> = combine(
+        _customThemes,
+        _activeThemeId
+    ) { custom, activeId ->
+        custom.firstOrNull { it.id == activeId } ?: RosePinePalette
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        _customThemes.value.firstOrNull { it.id == _activeThemeId.value } ?: RosePinePalette
+    )
+
+    private val _fontSizeSp = MutableStateFlow(appPrefs.loadFontSizeSp())
+    val fontSizeSp: StateFlow<Float> = _fontSizeSp.asStateFlow()
+
+    private val _customFonts = MutableStateFlow(
+        appPrefs.loadCustomFonts().filter { File(it.filePath).exists() }
+    )
+    val customFonts: StateFlow<List<CustomFontEntry>> = _customFonts.asStateFlow()
+
+    private val _activeFontId = MutableStateFlow(appPrefs.loadActiveFontId())
+    val activeFontId: StateFlow<String> = _activeFontId.asStateFlow()
+
+    val activeTypeface: StateFlow<Typeface> = combine(
+        _customFonts,
+        _activeFontId
+    ) { fonts, activeId ->
+        loadTypefaceFor(fonts, activeId)
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        loadTypefaceFor(_customFonts.value, _activeFontId.value)
+    )
+
+    private val _snippets = MutableStateFlow(appPrefs.loadSnippets())
+    val snippets: StateFlow<List<String>> = _snippets.asStateFlow()
 
     private val _savedProfiles = MutableStateFlow(profileStore.loadProfiles())
     val savedProfiles: StateFlow<List<ConnectionProfile>> = _savedProfiles.asStateFlow()
@@ -285,13 +345,150 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         SshSessionManager.sendRawBytes(payload)
     }
 
+    fun selectTheme(themeId: String) {
+        _activeThemeId.value = themeId
+        appPrefs.saveActiveThemeId(themeId)
+    }
+
+    fun importThemeJson(rawJson: String): Result<TerminalPalette> {
+        val result = ThemeJsonCodec.parse(rawJson)
+        result.onSuccess { imported ->
+            val updated = _customThemes.value.filterNot { it.id == imported.id } + imported
+            _customThemes.value = updated
+            appPrefs.saveCustomThemes(updated)
+            selectTheme(imported.id)
+        }
+        return result
+    }
+
+    fun deleteCustomTheme(themeId: String) {
+        val updated = _customThemes.value.filterNot { it.id == themeId }
+        _customThemes.value = updated
+        appPrefs.saveCustomThemes(updated)
+        if (_activeThemeId.value == themeId) {
+            selectTheme(RosePinePalette.id)
+        }
+    }
+
+    fun adjustFontSize(deltaSp: Float) {
+        val next = (_fontSizeSp.value + deltaSp).coerceIn(10f, 18f)
+        _fontSizeSp.value = next
+        appPrefs.saveFontSizeSp(next)
+    }
+
+    fun selectFont(fontId: String) {
+        _activeFontId.value = fontId
+        appPrefs.saveActiveFontId(fontId)
+    }
+
+    fun importFontUri(uri: Uri): Result<CustomFontEntry> = runCatching {
+        val app = getApplication<Application>()
+        val originalName = resolveDisplayName(uri) ?: "Custom Font.ttf"
+        val lower = originalName.lowercase()
+        require(lower.endsWith(".ttf") || lower.endsWith(".otf")) {
+            "Select a .ttf or .otf font file (got: $originalName)"
+        }
+
+        val fontsDir = File(app.filesDir, "fonts").apply { mkdirs() }
+        val baseName = originalName.substringBeforeLast('.').trim().ifEmpty { "Custom Font" }
+        val slug = baseName.lowercase().replace(Regex("[^a-z0-9_]+"), "_").trim('_').ifEmpty { "font" }
+        val ext = if (lower.endsWith(".otf")) "otf" else "ttf"
+        val destFile = File(fontsDir, "$slug.$ext")
+
+        app.contentResolver.openInputStream(uri)?.use { input ->
+            destFile.outputStream().use { output -> input.copyTo(output) }
+        } ?: throw IllegalArgumentException("Could not open selected font file")
+
+        // Verify Android can actually parse the font file before registering it.
+        val parsed = runCatching { Typeface.createFromFile(destFile) }.getOrNull()
+        if (parsed == null || parsed == Typeface.DEFAULT) {
+            destFile.delete()
+            throw IllegalArgumentException("File is not a valid TrueType/OpenType font")
+        }
+
+        val entry = CustomFontEntry(
+            id = slug,
+            displayName = baseName,
+            filePath = destFile.absolutePath
+        )
+        val updated = _customFonts.value.filterNot { it.id == entry.id } + entry
+        _customFonts.value = updated
+        appPrefs.saveCustomFonts(updated)
+        selectFont(entry.id)
+        entry
+    }
+
+    fun deleteCustomFont(fontId: String) {
+        val target = _customFonts.value.firstOrNull { it.id == fontId }
+        if (target != null) {
+            runCatching { File(target.filePath).delete() }
+        }
+        val updated = _customFonts.value.filterNot { it.id == fontId }
+        _customFonts.value = updated
+        appPrefs.saveCustomFonts(updated)
+        if (_activeFontId.value == fontId) {
+            selectFont(AppPreferences.DEFAULT_FONT_ID)
+        }
+    }
+
+    private fun resolveDisplayName(uri: Uri): String? {
+        val resolver = getApplication<Application>().contentResolver
+        return resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }
+
+    private fun loadTypefaceFor(fonts: List<CustomFontEntry>, activeId: String): Typeface {
+        val app = getApplication<Application>()
+        if (activeId != AppPreferences.DEFAULT_FONT_ID) {
+            val match = fonts.firstOrNull { it.id == activeId }
+            if (match != null) {
+                val file = File(match.filePath)
+                if (file.exists()) {
+                    val custom = runCatching { Typeface.createFromFile(file) }.getOrNull()
+                    if (custom != null) return custom
+                }
+            }
+        }
+        return runCatching {
+            ResourcesCompat.getFont(app, R.font.maple_mono_nf_regular)
+        }.getOrNull() ?: Typeface.MONOSPACE
+    }
+
+    fun addSnippet(command: String) {
+        val trimmed = command.trim()
+        if (trimmed.isEmpty()) return
+        val updated = (_snippets.value.filterNot { it == trimmed } + trimmed).takeLast(30)
+        _snippets.value = updated
+        appPrefs.saveSnippets(updated)
+    }
+
+    fun removeSnippet(command: String) {
+        val updated = _snippets.value.filterNot { it == command }
+        _snippets.value = updated
+        appPrefs.saveSnippets(updated)
+    }
+
+    fun clearCommandHistory() {
+        SshSessionManager.clearCommandHistory()
+        appPrefs.saveHistory(emptyList())
+    }
+
+    fun insertIntoComposer(text: String) {
+        dismissSuggestions()
+        pushComposerText(text, text.length)
+    }
+
     fun sendCurrentCommand() {
         val text = _composerText.value
         val passwordMode = isPasswordMode.value
         dismissSuggestions()
-        _composerText.value = ""
+        pushComposerText("", 0)
         _manualPasswordMode.value = false
         SshSessionManager.sendCommand(text, isPassword = passwordMode)
+        if (!passwordMode && text.isNotBlank()) {
+            appPrefs.saveHistory(SshSessionManager.commandHistory.value)
+        }
     }
 
     fun sendSpecialKey(key: SpecialKey) {

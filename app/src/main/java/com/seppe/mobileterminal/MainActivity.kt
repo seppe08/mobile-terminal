@@ -30,12 +30,13 @@ class MainActivity : ComponentActivity() {
         requestNotificationPermissionIfNeeded()
 
         setContent {
-            MobileTerminalTheme {
-                val vm: TerminalViewModel = viewModel()
+            val vm: TerminalViewModel = viewModel()
+            val activePalette by vm.activePalette.collectAsState()
+
+            MobileTerminalTheme(palette = activePalette) {
                 val connectionState by vm.connectionState.collectAsState()
                 val activeProfile by vm.activeProfile.collectAsState()
                 val showAfterDrop by vm.showTerminalAfterDrop.collectAsState()
-
                 val outputText by vm.outputText.collectAsState()
 
                 val profileForTerminal = when (val state = connectionState) {

@@ -80,6 +80,12 @@ object SshSessionManager {
     private val _outputText = MutableStateFlow("")
     val outputText: StateFlow<String> = _outputText.asStateFlow()
 
+    private val _ansiOutput = MutableStateFlow("")
+    val ansiOutput: StateFlow<String> = _ansiOutput.asStateFlow()
+
+    private val _remoteCwd = MutableStateFlow("~")
+    val remoteCwdFlow: StateFlow<String> = _remoteCwd.asStateFlow()
+
     private val _passwordPromptDetected = MutableStateFlow(false)
     val passwordPromptDetected: StateFlow<Boolean> = _passwordPromptDetected.asStateFlow()
 
@@ -90,6 +96,16 @@ object SshSessionManager {
     private var remoteCwd: String = ""
     @Volatile
     private var prevRemoteCwd: String = ""
+
+    fun seedCommandHistory(history: List<String>) {
+        if (_commandHistory.value.isEmpty() && history.isNotEmpty()) {
+            _commandHistory.value = history.takeLast(100)
+        }
+    }
+
+    fun clearCommandHistory() {
+        _commandHistory.value = emptyList()
+    }
 
     private var lastCols = 52
     private var lastRows = 24
@@ -139,6 +155,7 @@ object SshSessionManager {
                 shell = openedShell
                 remoteCwd = ""
                 prevRemoteCwd = ""
+                _remoteCwd.value = "~"
 
                 startWriterLoop(openedShell.outputStream)
                 _connectionState.value = ConnectionState.Connected(profile)
@@ -209,13 +226,16 @@ object SshSessionManager {
                     if (!charBuf.hasRemaining()) continue
                     val chunk = charBuf.toString()
 
-                    val snapshot: String
+                    val ansiSnapshot: String
+                    val plainSnapshot: String
                     val isPrompt: Boolean
                     synchronized(parserLock) {
-                        snapshot = outputParser.append(chunk)
+                        ansiSnapshot = outputParser.append(chunk)
+                        plainSnapshot = TerminalOutputParser.stripSgr(ansiSnapshot)
                         isPrompt = outputParser.isPasswordPrompt()
                     }
-                    _outputText.value = snapshot
+                    _ansiOutput.value = ansiSnapshot
+                    _outputText.value = plainSnapshot
                     _passwordPromptDetected.value = isPrompt
                 }
             } catch (_: Exception) {
@@ -260,6 +280,7 @@ object SshSessionManager {
                 val old = remoteCwd
                 remoteCwd = prevRemoteCwd
                 prevRemoteCwd = old
+                _remoteCwd.value = remoteCwd.ifEmpty { "~" }
                 return@launch
             }
             val startExpr = if (remoteCwd.isNotEmpty()) singleQuote(remoteCwd) else "\"\$HOME\""
@@ -271,6 +292,14 @@ object SshSessionManager {
             if (!resolved.isNullOrEmpty() && resolved.startsWith("/")) {
                 prevRemoteCwd = remoteCwd
                 remoteCwd = resolved
+                val username = _activeProfile.value?.username
+                val homePrefix = if (!username.isNullOrEmpty()) "/home/$username" else ""
+                _remoteCwd.value = when {
+                    homePrefix.isNotEmpty() && resolved == homePrefix -> "~"
+                    homePrefix.isNotEmpty() && resolved.startsWith("$homePrefix/") ->
+                        "~" + resolved.removePrefix(homePrefix)
+                    else -> resolved
+                }
             }
         }
     }
@@ -367,6 +396,8 @@ object SshSessionManager {
         scope.launch {
             runCatching {
                 activeShell.changeWindowDimensions(safeCols, safeRows, 0, 0)
+            }.onFailure { err ->
+                android.util.Log.w("PtySize", "changeWindowDimensions failed: ${err.message}")
             }
         }
     }
@@ -375,6 +406,7 @@ object SshSessionManager {
         synchronized(parserLock) {
             outputParser.clear()
         }
+        _ansiOutput.value = ""
         _outputText.value = ""
         _passwordPromptDetected.value = false
     }
@@ -407,6 +439,7 @@ object SshSessionManager {
         sshClient = null
         remoteCwd = ""
         prevRemoteCwd = ""
+        _remoteCwd.value = "~"
         _passwordPromptDetected.value = false
         if (resetState) {
             _connectionState.value = ConnectionState.Disconnected

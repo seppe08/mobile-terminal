@@ -21,6 +21,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -58,6 +59,9 @@ fun ConnectScreen(
     connectionState: ConnectionState
 ) {
     val savedProfiles by viewModel.savedProfiles.collectAsState()
+    val availableThemes by viewModel.availableThemes.collectAsState()
+    val activePalette by viewModel.activePalette.collectAsState()
+    var showThemeSheet by remember { mutableStateOf(false) }
 
     var name by remember { mutableStateOf("") }
     var host by remember { mutableStateOf("") }
@@ -94,8 +98,16 @@ fun ConnectScreen(
                 text = "Mobile Terminal",
                 color = TerminalColors.TextPrimary,
                 fontSize = 22.sp,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
             )
+            IconButton(onClick = { showThemeSheet = true }) {
+                Icon(
+                    imageVector = Icons.Default.Palette,
+                    contentDescription = "Change theme",
+                    tint = TerminalColors.Accent
+                )
+            }
         }
 
         if (connectionState is ConnectionState.Error) {
@@ -301,12 +313,28 @@ fun ConnectScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = profile.label,
-                            color = TerminalColors.TextPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = profile.label,
+                                color = TerminalColors.TextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = if (profile.authType == AuthType.PRIVATE_KEY) "KEY" else "PWD",
+                                color = TerminalColors.Accent,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(TerminalColors.AccentContainer)
+                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
                         Text(
                             text = profile.endpoint,
                             color = TerminalColors.TextSecondary,
@@ -325,5 +353,16 @@ fun ConnectScreen(
                 }
             }
         }
+    }
+
+    if (showThemeSheet) {
+        ThemePickerSheet(
+            themes = availableThemes,
+            currentPalette = activePalette,
+            onSelect = { id -> viewModel.selectTheme(id) },
+            onImportJson = { raw -> viewModel.importThemeJson(raw) },
+            onDeleteTheme = { id -> viewModel.deleteCustomTheme(id) },
+            onDismiss = { showThemeSheet = false }
+        )
     }
 }

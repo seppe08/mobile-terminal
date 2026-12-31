@@ -2,59 +2,93 @@
 
 A **portrait-only Android SSH client** built around a **command-composer** workflow instead of a cramped, shrunken desktop terminal.
 
-Designed for comfortable one-handed use with your regular soft keyboard (**Gboard**) always open.
+Designed for comfortable one-handed use with your regular soft keyboard (**Gboard**) always open, styled in **Rosé Pine** with **Maple Mono NF** baked in out of the box.
 
 ---
 
-## Why?
-
-Traditional mobile SSH apps try to squeeze a full desktop terminal onto a phone screen. Typing long commands, fixing typos, fighting autocorrect, hunting for `Ctrl`/`Esc`/`Tab`/arrow keys, and entering `sudo` passwords with one thumb is frustrating.
-
-Mobile Terminal splits the screen into clear, ergonomic zones—closer to a messaging app than a raw terminal emulator:
+## Layout
 
 ```text
-┌──────────────────────────┐
-│  ● pc-name       [x] [↗] │  ← Status bar (connection dot, host, clear, disconnect)
-├──────────────────────────┤
-│                          │
-│  $ docker compose up     │
-│  [+] Running 3/3         │  ← Scrollable output area
-│  ...streaming logs...    │     Smart auto-scroll + "↓ Latest" pill
-│                          │
-├──────────────────────────┤
-│ [dir/] [file.txt]    [×] │  ← Tab path suggestions (only shown on multiple matches)
-├──────────────────────────┤
-│ [🔒] Type command... [➤] │  ← Command composer (1→4 rows, max 20% height)
-├──────────────────────────┤
-│ Ctrl│Alt│Esc│Tab│←│↓│↑│→ │  ← Compact extra-key strip (~5.5% height)
-├──────────────────────────┤
-│   [ Permanent Keyboard ] │  ← Gboard stays open (no autocorrect/learning)
-└──────────────────────────┘
+┌──────────────────────────────────┐
+│ ● Fedora : seppe [~/code] [↺][⋮] │  ← Status dot, [Machine] : [user], live cwd, history, menu
+├──────────────────────────────────┤
+│                                  │
+│  ~/code >> ls                    │  ← ANSI color output (Maple Mono NF)
+│  src/   README.md   build.gradle │     Exact 8-col tabs, dynamic PTY sizing
+│  ...streaming logs...            │     Smooth scrolling + long-press select/copy + ↓ Latest
+│                                  │
+├──────────────────────────────────┤
+│ [dir/] [file.txt]            [×] │  ← Tab path suggestions (shown on multiple matches)
+├──────────────────────────────────┤
+│ [🔒] Type command...         [➤] │  ← Pill composer (1→4 rows, max 20% height)
+├──────────────────────────────────┤
+│ Ctrl│Alt│Esc│Tab│←│↓│↑│→         │  ← 2-page swipeable strip (Page 2: custom quick snippets)
+│               ── ·               │
+├──────────────────────────────────┤
+│      [ Permanent Keyboard ]      │  ← Gboard stays open (no autocorrect/learning)
+└──────────────────────────────────┘
 ```
 
 ---
 
 ## Features
 
-- **Portrait-only, keyboard-first UX:** Kotlin + Jetpack Compose with a native `EditText` composer that stays focused after pressing **Send** (`adjustResize` + `imePadding()`).
-- **Dynamic shrinking composer:** Starts at 1 row so output gets maximum reading space, expands smoothly up to 4 rows (capped at 20% screen height), then scrolls internally.
-- **Compact proportional extra-key strip:** Fits all 8 essential keys (`Ctrl`, `Alt`, `Esc`, `Tab`, `←`, `↓`, `↑`, `→`) evenly across the screen height (~5.5%, `40–50dp`) inside a swipeable `HorizontalPager` ready for future pages.
-- **Sticky `Ctrl` / `Alt` combos:** Tap `Ctrl`, then tap `c` on Gboard to send `Ctrl+C` (`0x03`) immediately without clearing text already typed in the box.
-- **Remote `Tab` path suggestions:** Runs lightweight, non-intrusive path completion over a multiplexed SSH `exec` channel (POSIX `sh`, tracks simple `cd` commands, handles `~/`, `/`, `../`, spaces, and dotfiles):
-  - Single match auto-completes directly into the composer.
-  - Multiple matches fill the shared prefix and show tappable suggestion chips above the composer.
-  - Falls back to raw `\t` when the composer is empty, in password mode, or holding `Alt`.
-- **Smart `sudo` / password mode:** Auto-detects password prompts (plus a manual lock toggle), masks input (`••••`), disables keyboard learning, and excludes passwords from history.
-- **Gboard-friendly input:** Disables autocorrect, auto-spacing, and personalized learning while keeping Gboard's normal layout, numbers row, symbols, and **Send** key.
-- **Real SSH & persistence:** `sshj` + BouncyCastle (password & OpenSSH private key auth, Ed25519), TOFU host-key verification, `EncryptedSharedPreferences` for saved hosts, dynamic PTY sizing, ANSI/CR/UTF-8 carryover parsing, foreground keep-alive service (`dataSync`), and an inline reconnect banner that preserves output on network drops.
+### Terminal & Output
+- **Real ANSI color rendering:** 16/bright, 256-color, and 24-bit truecolor plus bold, dim, italic, underline, and inverse styles. Re-colors live when switching themes.
+- **Built-in `Maple Mono NF`:** Regular and SemiBold weights bundled in `res/font/` for crisp Nerd Font icons, aligned bold output (`ls`, `git`, tables), and exact fixed-width PTY column calculation — zero system proportional font substitution.
+- **Custom font import:** Open **`⋮ → Font`** to adjust font size (`10–18sp`) or import any `.ttf` / `.otf` font file (copied safely into app storage with live preview and automatic PTY resize).
+- **Smooth scrolling + text selection & copy:** Long-press anywhere in terminal output for native Android selection handles and Copy, plus a **`Copy all output`** action in `⋮`.
+- **Clean prompt & tab stops:** Top bar shows `[Machine] : [user]` alongside a live `cwd` chip (and hides redundant leading `<user>@<host>` prefixes on shell prompts). Literal tabs (`\t`) expand to exact 8-column terminal tab stops.
+
+### Themes
+- **Rosé Pine** is the single built-in theme (matching the adaptive vector `>_` app icon and launch window).
+- **Custom theme JSON import & demo export:** Open **`⋮ → Theme`** (or the palette icon on the Connect screen):
+  - **`Demo file`** saves an editable `rose-pine-demo-theme.json` template anywhere on your device.
+  - **`Import theme`** installs any `.json` theme file, validates every hex color + `ansi` array (8 or 16 colors), saves it across restarts, and lets you delete imported themes anytime.
+
+```json
+{
+  "id": "my_custom_theme",
+  "name": "My Custom Theme",
+  "background": "#191724",
+  "surface": "#1F1D2E",
+  "surfaceElevated": "#26233A",
+  "border": "#403D52",
+  "textPrimary": "#E0DEF4",
+  "textSecondary": "#908CAA",
+  "accent": "#9CCFD8",
+  "accentContainer": "#293A45",
+  "success": "#31748F",
+  "warning": "#F6C177",
+  "error": "#EB6F92",
+  "ansi": [
+    "#26233A", "#EB6F92", "#31748F", "#F6C177",
+    "#9CCFD8", "#C4A7E7", "#EBBCBA", "#E0DEF4",
+    "#6E6A86", "#EB6F92", "#31748F", "#F6C177",
+    "#9CCFD8", "#C4A7E7", "#EBBCBA", "#E0DEF4"
+  ]
+}
+```
+
+### Composer, Input & SSH
+- **Portrait-only, keyboard-first UX:** Kotlin + Jetpack Compose with a native `EditText` composer that stays focused after pressing **Send** and clears composing spans cleanly every time.
+- **Dynamic shrinking composer:** Starts at 1 row, expands up to 4 rows (capped at 20% screen height), then scrolls internally.
+- **2-page swipeable extra-key strip (~5.5% height):**
+  - **Page 1:** Sticky `Ctrl`/`Alt`, `Esc`, `Tab`, `←`, `↓`, `↑`, `→` evenly scaled to screen width with haptic feedback.
+  - **Page 2:** Customizable 1-tap quick-snippet chips (`ls -la`, `git status`, `git diff`, `docker ps`, `tmux attach`, `pwd`, `clear`, plus `+` to add/remove your own).
+- **Remote `Tab` path suggestions:** Runs lightweight completion over a multiplexed SSH `exec` channel (POSIX `sh`, tracks simple `cd`, handles `~/`, `/`, `../`, spaces, and dotfiles). Auto-completes single matches; shows tappable chips on multiple matches.
+- **Command history sheet:** Tap the history icon in the top bar to search and tap past commands (persisted across restarts, passwords excluded).
+- **Smart `sudo` / password mode:** Auto-detects password prompts (plus a manual lock toggle), masks input (`••••`), disables keyboard learning, and never saves passwords to history.
+- **Direct SSH & persistence:** `sshj` + BouncyCastle (password & OpenSSH private key auth, Ed25519), TOFU host-key verification, `EncryptedSharedPreferences` for saved hosts, dynamic PTY sizing, ANSI/CR/UTF-8 carryover parsing, foreground keep-alive service (`dataSync`), and an inline reconnect banner that keeps output visible on network drops.
 
 ---
 
 ## Tech Stack
 
 - **Language & UI:** Kotlin, Jetpack Compose, Material 3, native Android `EditText` composer
+- **Typography & Theme:** Bundled **Maple Mono NF** (Regular + SemiBold) + **Rosé Pine**
 - **SSH & Crypto:** `sshj` + BouncyCastle
-- **Storage:** `EncryptedSharedPreferences` (AndroidX Security Crypto)
+- **Storage:** `EncryptedSharedPreferences` (credentials) & `SharedPreferences` (themes, fonts, snippets, history)
 - **Background persistence:** Foreground Service (`dataSync`)
 - **SDKs:** `minSdk 26` (Android 8.0), `targetSdk` / `compileSdk 35`, **JDK 17**, **Gradle 8.9**
 
@@ -108,14 +142,13 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ---
 
-## Known Limitations (v0.1)
+## Known Limitations
 
 - Designed for **command-composer** workflows rather than full-screen TUI apps (such as `nvim`, `htop`, or `less`).
-- Plain-text output (ANSI escape codes are stripped rather than color-rendered).
 - Single active SSH session at a time.
 
 ---
 
 ## Project Idea & Roadmap
 
-See [IDEA.md](IDEA.md) for the original design notes and planned v2 ideas (quick-snippet swipe page, history browser, ANSI colors, multiple tabs / `tmux` switcher, built-in SFTP, Mosh).
+See [IDEA.md](IDEA.md) for the original design notes and v2 ideas (multiple tabs / `tmux` switcher, built-in SFTP browser, Mosh roaming).
