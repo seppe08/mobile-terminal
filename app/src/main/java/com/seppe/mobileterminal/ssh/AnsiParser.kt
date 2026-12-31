@@ -24,6 +24,7 @@ class TerminalOutputParser(private val maxChars: Int = 80_000) {
     private val buffer = StringBuilder()
     private val pendingEscape = StringBuilder()
     private var pendingCarriageReturn = false
+    private var alternateScreen = false
 
     private val passwordPromptRegex = Regex(
         """(?i)(\[sudo[^\]]*\]\s*password[^:]*:|password\s+for\s+[^:]+:|enter\s+passphrase[^:]*:|passphrase\s+for\s+[^:]+:|verification\s+code:|otp\s*code:|^\s*password\s*:)\s*$"""
@@ -43,7 +44,10 @@ class TerminalOutputParser(private val maxChars: Int = 80_000) {
         buffer.setLength(0)
         pendingEscape.setLength(0)
         pendingCarriageReturn = false
+        alternateScreen = false
     }
+
+    fun isAlternateScreen(): Boolean = alternateScreen
 
     /**
      * Feeds a raw decoded UTF-8 chunk from SSH and returns the updated buffer with SGR codes intact.
@@ -116,6 +120,18 @@ class TerminalOutputParser(private val maxChars: Int = 80_000) {
                     val lastNewline = buffer.lastIndexOf('\n')
                     buffer.setLength(lastNewline + 1)
                     pendingCarriageReturn = false
+                }
+            }
+            "h" -> {
+                // Entering alternate screen buffer (nvim, vim, htop, less, etc.).
+                if (params == "?1049" || params == "?1047" || params == "?47") {
+                    alternateScreen = true
+                }
+            }
+            "l" -> {
+                // Exiting alternate screen buffer back to normal shell.
+                if (params == "?1049" || params == "?1047" || params == "?47") {
+                    alternateScreen = false
                 }
             }
             else -> Unit // Ignore cursor movement / OSC titles / non-display codes.

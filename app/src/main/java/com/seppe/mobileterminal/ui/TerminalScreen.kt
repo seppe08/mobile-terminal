@@ -1,15 +1,19 @@
 package com.seppe.mobileterminal.ui
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Typeface
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
+import android.text.method.ArrowKeyMovementMethod
 import android.text.method.PasswordTransformationMethod
-import android.text.method.ScrollingMovementMethod
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.Toast
@@ -28,17 +32,21 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -60,11 +68,13 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material3.DropdownMenu
@@ -91,6 +101,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
@@ -132,6 +143,7 @@ fun TerminalScreen(
     val commandHistory by viewModel.commandHistory.collectAsState()
     val availableThemes by viewModel.availableThemes.collectAsState()
     val fontSizeSp by viewModel.fontSizeSp.collectAsState()
+    val ptyCols by viewModel.ptyCols.collectAsState()
     val customFonts by viewModel.customFonts.collectAsState()
     val activeFontId by viewModel.activeFontId.collectAsState()
     val activeTypeface by viewModel.activeTypeface.collectAsState()
@@ -144,6 +156,12 @@ fun TerminalScreen(
     val altSticky by viewModel.altSticky.collectAsState()
     val isPasswordMode by viewModel.isPasswordMode.collectAsState()
     val autoPasswordDetected by viewModel.passwordPromptDetected.collectAsState()
+    val isAlternateScreen by viewModel.isAlternateScreen.collectAsState()
+    var tuiBannerDismissed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isAlternateScreen) {
+        if (!isAlternateScreen) tuiBannerDismissed = false
+    }
 
     var showMenu by remember { mutableStateOf(false) }
     var showHistorySheet by remember { mutableStateOf(false) }
@@ -208,8 +226,8 @@ fun TerminalScreen(
     // Recompute PTY cols/rows whenever EITHER the box dimensions OR the font size change.
     LaunchedEffect(outputBoxWidthPx, outputBoxHeightPx, charWidthPx, charHeightPx) {
         if (outputBoxWidthPx <= 0 || outputBoxHeightPx <= 0) return@LaunchedEffect
-        val horizontalPadPx = with(density) { 16.dp.toPx() }
-        val verticalPadPx = with(density) { 16.dp.toPx() }
+        val horizontalPadPx = with(density) { 24.dp.toPx() }
+        val verticalPadPx = with(density) { 20.dp.toPx() }
         val cols = ((outputBoxWidthPx - horizontalPadPx) / charWidthPx).toInt().coerceIn(20, 240)
         val rows = ((outputBoxHeightPx - verticalPadPx) / charHeightPx).toInt().coerceIn(6, 120)
         viewModel.resizePty(cols, rows)
@@ -259,6 +277,8 @@ fun TerminalScreen(
                 et.editableText?.clear()
                 et.setText("")
                 et.setSelection(0)
+                et.scrollTo(0, 0)
+                et.requestLayout()
                 suppressWatcher[0] = false
             }
             Unit
@@ -339,7 +359,7 @@ fun TerminalScreen(
                 if (isConnected) {
                     Text(
                         text = remoteCwd,
-                        color = palette.textSecondary,
+                        color = palette.textPrimary.copy(alpha = 0.85f),
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
                         maxLines = 1,
@@ -348,7 +368,7 @@ fun TerminalScreen(
                             .weight(1f, fill = false)
                             .clip(RoundedCornerShape(6.dp))
                             .background(palette.surfaceElevated)
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
                     )
                 }
             }
@@ -416,6 +436,27 @@ fun TerminalScreen(
                         }
                     )
                     DropdownMenuItem(
+                        text = { Text("Share output", color = palette.textPrimary) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Share,
+                                contentDescription = null,
+                                tint = palette.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        enabled = outputText.isNotEmpty(),
+                        onClick = {
+                            showMenu = false
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, "${profile.label} output")
+                                putExtra(Intent.EXTRA_TEXT, outputText)
+                            }
+                            context.startActivity(Intent.createChooser(sendIntent, "Share terminal output"))
+                        }
+                    )
+                    DropdownMenuItem(
                         text = { Text("Clear output", color = palette.textPrimary) },
                         leadingIcon = {
                             Icon(
@@ -433,7 +474,7 @@ fun TerminalScreen(
                     DropdownMenuItem(
                         text = {
                             val fontLabel = customFonts.firstOrNull { it.id == activeFontId }?.displayName ?: "Maple Mono NF"
-                            Text("Font ($fontLabel · ${fontSizeSp.roundToInt()}sp)", color = palette.textPrimary)
+                            Text("Font ($fontLabel · ${fontSizeSp.roundToInt()})", color = palette.textPrimary)
                         },
                         leadingIcon = {
                             Icon(
@@ -541,9 +582,78 @@ fun TerminalScreen(
             }
         }
 
+        // Friendly helper when remote shell enters alternate-screen TUI mode (nvim, htop, less).
+        AnimatedVisibility(
+            visible = isAlternateScreen && !tuiBannerDismissed,
+            enter = fadeIn() + slideInVertically { -it / 2 },
+            exit = fadeOut() + slideOutVertically { -it / 2 }
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.warning.copy(alpha = 0.14f))
+                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "TUI app active",
+                    color = palette.warning,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "Esc :qa!",
+                    color = palette.textPrimary,
+                    fontFamily = terminalFontFamily,
+                    fontSize = 11.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(palette.surfaceElevated)
+                        .border(1.dp, palette.border, RoundedCornerShape(6.dp))
+                        .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            viewModel.sendTuiEscapeQuit()
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+                Text(
+                    text = "q",
+                    color = palette.textPrimary,
+                    fontFamily = terminalFontFamily,
+                    fontSize = 11.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(palette.surfaceElevated)
+                        .border(1.dp, palette.border, RoundedCornerShape(6.dp))
+                        .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            viewModel.sendRawString("q")
+                        }
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+                IconButton(
+                    onClick = { tuiBannerDismissed = true },
+                    modifier = Modifier.size(26.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Dismiss TUI hint",
+                        tint = palette.textSecondary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+        }
+
         HorizontalDivider(color = palette.border, thickness = 1.dp)
 
-        // Output area: smooth native vertical scrolling + unobstructed long-press text selection & copy.
+        val isKeyboardOpen = WindowInsets.ime.getBottom(density) > 0
+        var pinchAccum by remember { mutableStateOf(1f) }
+
+        // Output area: smooth native vertical scrolling + unobstructed long-press text selection & copy
+        // + 2-finger pinch-to-zoom font size (1-finger gestures are never intercepted!).
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -552,6 +662,36 @@ fun TerminalScreen(
                 .onSizeChanged { size ->
                     outputBoxWidthPx = size.width
                     outputBoxHeightPx = size.height
+                }
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        var zooming = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val pressedCount = event.changes.count { it.pressed }
+                            if (pressedCount == 0) {
+                                pinchAccum = 1f
+                                break
+                            }
+                            if (pressedCount >= 2) {
+                                zooming = true
+                                val zoom = event.calculateZoom()
+                                if (zoom != 1f) {
+                                    pinchAccum *= zoom
+                                    if (pinchAccum >= 1.12f) {
+                                        viewModel.adjustFontSize(1f)
+                                        pinchAccum = 1f
+                                    } else if (pinchAccum <= 0.89f) {
+                                        viewModel.adjustFontSize(-1f)
+                                        pinchAccum = 1f
+                                    }
+                                    event.changes.forEach { it.consume() }
+                                }
+                            } else if (zooming) {
+                                // Still lifting second finger; wait for full release.
+                            }
+                        }
+                    }
                 }
         ) {
             if (ansiOutput.isEmpty()) {
@@ -609,7 +749,7 @@ fun TerminalScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .verticalScroll(outputScroll)
-                            .padding(horizontal = 8.dp, vertical = 8.dp)
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         Text(
                             text = annotatedOutput,
@@ -618,6 +758,42 @@ fun TerminalScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
+                }
+            }
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = !isKeyboardOpen,
+                enter = fadeIn() + slideInVertically { it / 2 },
+                exit = fadeOut() + slideOutVertically { it / 2 },
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 48.dp, bottom = 10.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(palette.surfaceElevated.copy(alpha = 0.96f))
+                        .border(1.dp, palette.border, RoundedCornerShape(18.dp))
+                        .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showKeyboard()
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Keyboard,
+                        contentDescription = "Show keyboard",
+                        tint = palette.accent,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Keyboard",
+                        color = palette.textPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
                 }
             }
 
@@ -786,7 +962,7 @@ fun TerminalScreen(
                 AndroidView(
                     modifier = Modifier.fillMaxWidth(),
                     factory = { ctx ->
-                        EditText(ctx).apply {
+                        ComposerEditText(ctx).apply {
                             editTextHolder[0] = this
                             background = null
                             setPadding(0, 2, 0, 2)
@@ -795,17 +971,33 @@ fun TerminalScreen(
                             typeface = terminalTypeface
                             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                             gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                            isSingleLine = false
+                            inputType = commandInputType(passwordMode = false)
+                            setHorizontallyScrolling(false)
                             minLines = 1
                             maxLines = 4
                             isVerticalScrollBarEnabled = true
-                            movementMethod = ScrollingMovementMethod.getInstance()
+                            scrollBarStyle = View.SCROLLBARS_INSIDE_INSET
+                            overScrollMode = View.OVER_SCROLL_ALWAYS
+                            movementMethod = ArrowKeyMovementMethod.getInstance()
                             imeOptions = EditorInfo.IME_ACTION_SEND or
                                 EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or
                                 EditorInfo.IME_FLAG_NO_EXTRACT_UI
-                            inputType = commandInputType(passwordMode = false)
-                            setHorizontallyScrolling(false)
                             isFocusable = true
                             isFocusableInTouchMode = true
+
+                            // Allow smooth vertical drag-scrolling inside the 4-row box.
+                            setOnTouchListener { v, event ->
+                                if (v.canScrollVertically(1) || v.canScrollVertically(-1)) {
+                                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                                    if (event.action == MotionEvent.ACTION_UP ||
+                                        event.action == MotionEvent.ACTION_CANCEL
+                                    ) {
+                                        v.parent?.requestDisallowInterceptTouchEvent(false)
+                                    }
+                                }
+                                false
+                            }
 
                             addTextChangedListener(object : TextWatcher {
                                 override fun beforeTextChanged(
@@ -827,13 +1019,20 @@ fun TerminalScreen(
                                         suppressWatcher[0] = true
                                         (s as? Editable)?.delete(start, start + 1)
                                         suppressWatcher[0] = false
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                         viewModel.consumeModifiedChar(ch)
                                         return
                                     }
                                     viewModel.updateComposerText(s.toString())
                                 }
 
-                                override fun afterTextChanged(s: Editable?) = Unit
+                                override fun afterTextChanged(s: Editable?) {
+                                    // Keep cursor visible at the latest row once text exceeds 4 lines.
+                                    post {
+                                        val pos = selectionEnd.coerceIn(0, text?.length ?: 0)
+                                        bringPointIntoView(pos)
+                                    }
+                                }
                             })
 
                             setOnEditorActionListener { _, actionId, _ ->
@@ -871,6 +1070,7 @@ fun TerminalScreen(
                         if (et.inputType != desiredType) {
                             val selStart = et.selectionStart.coerceAtLeast(0)
                             val selEnd = et.selectionEnd.coerceAtLeast(0)
+                            et.isSingleLine = latestPasswordMode
                             et.inputType = desiredType
                             et.imeOptions = EditorInfo.IME_ACTION_SEND or
                                 EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or
@@ -881,9 +1081,10 @@ fun TerminalScreen(
                             } else {
                                 null
                             }
-                            et.maxLines = if (latestPasswordMode) 1 else 4
                             et.setHorizontallyScrolling(latestPasswordMode)
-                            et.movementMethod = ScrollingMovementMethod.getInstance()
+                            et.minLines = 1
+                            et.maxLines = if (latestPasswordMode) 1 else 4
+                            et.movementMethod = ArrowKeyMovementMethod.getInstance()
                             val safeEnd = selEnd.coerceAtMost(et.text.length)
                             val safeStart = selStart.coerceAtMost(safeEnd)
                             et.setSelection(safeStart, safeEnd)
@@ -914,12 +1115,18 @@ fun TerminalScreen(
                                 et.setSelection(sync.cursor.coerceIn(0, et.text.length))
                             }
                             suppressWatcher[0] = false
+                            et.requestLayout()
+                            et.post {
+                                val pos = et.selectionEnd.coerceIn(0, et.text?.length ?: 0)
+                                et.bringPointIntoView(pos)
+                            }
                         } else if (composerText.isEmpty() && et.text.isNotEmpty()) {
                             suppressWatcher[0] = true
                             et.clearComposingText()
                             et.editableText?.clear()
                             et.setText("")
                             suppressWatcher[0] = false
+                            et.requestLayout()
                         }
                     }
                 )
@@ -929,7 +1136,7 @@ fun TerminalScreen(
 
             IconButton(
                 onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     viewModel.sendCurrentCommand()
                     clearComposerNow()
                     showKeyboard()
@@ -1001,12 +1208,23 @@ fun TerminalScreen(
                                 modifier = Modifier.weight(if (isTextKey) 1.2f else 0.9f),
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    if (key == SpecialKey.TAB) {
-                                        val cursor = editTextHolder[0]?.selectionStart
-                                            ?.coerceAtLeast(0) ?: composerText.length
-                                        viewModel.handleTabKey(cursor)
-                                    } else {
-                                        viewModel.sendSpecialKey(key)
+                                    when (key) {
+                                        SpecialKey.TAB -> {
+                                            val cursor = editTextHolder[0]?.selectionStart
+                                                ?.coerceAtLeast(0) ?: composerText.length
+                                            viewModel.handleTabKey(cursor)
+                                        }
+                                        SpecialKey.UP -> {
+                                            if (!viewModel.recallHistory(directionUp = true)) {
+                                                viewModel.sendSpecialKey(key)
+                                            }
+                                        }
+                                        SpecialKey.DOWN -> {
+                                            if (!viewModel.recallHistory(directionUp = false)) {
+                                                viewModel.sendSpecialKey(key)
+                                            }
+                                        }
+                                        else -> viewModel.sendSpecialKey(key)
                                     }
                                     showKeyboard()
                                 }
@@ -1027,24 +1245,43 @@ fun TerminalScreen(
                                 modifier = Modifier
                                     .fillMaxHeight()
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(palette.surfaceElevated)
-                                    .border(1.dp, palette.border, RoundedCornerShape(6.dp))
+                                    .background(if (snippet.pinned) palette.accentContainer.copy(alpha = 0.7f) else palette.surfaceElevated)
+                                    .border(
+                                        1.dp,
+                                        if (snippet.pinned) palette.accent.copy(alpha = 0.55f) else palette.border,
+                                        RoundedCornerShape(6.dp)
+                                    )
                                     .clickable {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        viewModel.insertIntoComposer(snippet)
+                                        haptics.performHapticFeedback(
+                                            if (snippet.autoSend) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove
+                                        )
+                                        viewModel.useSnippet(snippet)
                                         showKeyboard()
                                     }
                                     .padding(horizontal = 10.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    text = snippet,
-                                    color = palette.accent,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    if (snippet.autoSend) {
+                                        Text(
+                                            text = "▸",
+                                            color = palette.warning,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    Text(
+                                        text = snippet.command,
+                                        color = palette.accent,
+                                        fontFamily = terminalFontFamily,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             }
                         }
                         Box(
@@ -1079,11 +1316,11 @@ fun TerminalScreen(
                 }
             }
 
-            // Smooth animated 2-dot indicator so users immediately know the strip is swipeable.
+            // Smooth animated 2-dot indicator with comfortable breathing room above Android's gesture bar.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 3.dp),
+                    .padding(top = 2.dp, bottom = 7.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1140,6 +1377,7 @@ fun TerminalScreen(
             customFonts = customFonts,
             activeFontId = activeFontId,
             fontSizeSp = fontSizeSp,
+            currentCols = ptyCols,
             onAdjustFontSize = { delta -> viewModel.adjustFontSize(delta) },
             onSelectFont = { id -> viewModel.selectFont(id) },
             onImportFont = { uri -> viewModel.importFontUri(uri) },
@@ -1151,14 +1389,34 @@ fun TerminalScreen(
     if (showSnippetsSheet) {
         SnippetsSheet(
             snippets = snippets,
-            onAdd = { viewModel.addSnippet(it) },
-            onRemove = { viewModel.removeSnippet(it) },
-            onUse = { cmd ->
-                viewModel.insertIntoComposer(cmd)
+            onAdd = { cmd, autoSend -> viewModel.addSnippet(cmd, autoSend) },
+            onTogglePin = { cmd -> viewModel.toggleSnippetPinned(cmd) },
+            onToggleAutoSend = { cmd -> viewModel.toggleSnippetAutoSend(cmd) },
+            onRemove = { cmd -> viewModel.removeSnippet(cmd) },
+            onUse = { snippet ->
+                viewModel.useSnippet(snippet)
                 showKeyboard()
             },
             onDismiss = { showSnippetsSheet = false }
         )
+    }
+}
+
+/**
+ * Native multi-line EditText subclass that keeps Gboard's Send key active even with
+ * TYPE_TEXT_FLAG_MULTI_LINE enabled (the classic chat-composer pattern).
+ * Grows dynamically from 1 to 4 rows, shrinks back when cleared, and scrolls internally
+ * past 4 rows while keeping the cursor visible on the active line.
+ */
+private class ComposerEditText(context: Context) : EditText(context) {
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+        val connection = super.onCreateInputConnection(outAttrs)
+        if ((inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0) {
+            outAttrs.imeOptions = outAttrs.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION.inv()
+            outAttrs.imeOptions = (outAttrs.imeOptions and EditorInfo.IME_MASK_ACTION.inv()) or
+                EditorInfo.IME_ACTION_SEND
+        }
+        return connection
     }
 }
 
@@ -1168,7 +1426,10 @@ private fun commandInputType(passwordMode: Boolean): Int {
             InputType.TYPE_TEXT_VARIATION_PASSWORD or
             InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
     } else {
+        // MULTI_LINE enables true 1->4 row dynamic wrapping & vertical internal scroll;
+        // ComposerEditText.onCreateInputConnection restores Gboard's Send key.
         InputType.TYPE_CLASS_TEXT or
+            InputType.TYPE_TEXT_FLAG_MULTI_LINE or
             InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
             InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
     }

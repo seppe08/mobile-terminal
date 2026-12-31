@@ -10,8 +10,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -33,8 +35,10 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Visibility
@@ -46,6 +50,8 @@ import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -58,6 +64,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -97,6 +104,13 @@ fun ConnectScreen(
     val customFonts by viewModel.customFonts.collectAsState()
     val activeFontId by viewModel.activeFontId.collectAsState()
     val fontSizeSp by viewModel.fontSizeSp.collectAsState()
+    val ptyCols by viewModel.ptyCols.collectAsState()
+    val lastConnected by viewModel.lastConnected.collectAsState()
+    val hostReachability by viewModel.hostReachability.collectAsState()
+
+    LaunchedEffect(savedProfiles.size) {
+        viewModel.probeSavedHosts()
+    }
 
     var showThemeSheet by remember { mutableStateOf(false) }
     var showFontSheet by remember { mutableStateOf(false) }
@@ -232,17 +246,38 @@ fun ConnectScreen(
         // Hosts-first layout when profiles exist so launching feels instantaneous.
         if (savedProfiles.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "HOSTS",
-                    color = palette.textSecondary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 1.sp,
-                    modifier = Modifier.padding(start = 4.dp)
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "HOSTS",
+                        color = palette.textSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.sp
+                    )
+                    IconButton(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            viewModel.probeSavedHosts()
+                        },
+                        modifier = Modifier.size(26.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Check host status",
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
                 savedProfiles.forEach { profile ->
                     HostCard(
                         profile = profile,
+                        reachable = hostReachability[profile.id],
+                        lastConnectedMs = lastConnected[profile.id],
                         isConnecting = isConnecting,
                         onConnect = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -298,7 +333,9 @@ fun ConnectScreen(
                 modifier = Modifier.padding(start = 4.dp, top = 4.dp)
             )
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Max),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 QuickSettingCard(
@@ -311,15 +348,20 @@ fun ConnectScreen(
                         activePalette.ansi[4],
                         activePalette.ansi[5]
                     ),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
                     onClick = { showThemeSheet = true }
                 )
                 QuickSettingCard(
                     icon = Icons.Default.TextFields,
                     title = "Font",
-                    value = "$fontLabel · ${fontSizeSp.toInt()}sp",
+                    value = fontLabel,
                     swatchColors = null,
-                    modifier = Modifier.weight(1f),
+                    trailingBadge = "${fontSizeSp.toInt()}",
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
                     onClick = { showFontSheet = true }
                 )
             }
@@ -370,6 +412,7 @@ fun ConnectScreen(
             customFonts = customFonts,
             activeFontId = activeFontId,
             fontSizeSp = fontSizeSp,
+            currentCols = ptyCols,
             onAdjustFontSize = { delta -> viewModel.adjustFontSize(delta) },
             onSelectFont = { id -> viewModel.selectFont(id) },
             onImportFont = { uri -> viewModel.importFontUri(uri) },
@@ -408,6 +451,8 @@ fun ConnectScreen(
 @Composable
 private fun HostCard(
     profile: ConnectionProfile,
+    reachable: Boolean?,
+    lastConnectedMs: Long?,
     isConnecting: Boolean,
     onConnect: () -> Unit,
     onEdit: () -> Unit,
@@ -416,6 +461,14 @@ private fun HostCard(
     val palette = LocalTerminalPalette.current
     val isTailscale = remember(profile.host) { isTailscaleIp(profile.host) }
     val isLan = remember(profile.host) { isPrivateLanIp(profile.host) }
+    var showMenu by remember { mutableStateOf(false) }
+
+    val statusDotColor = when (reachable) {
+        true -> palette.success
+        false -> palette.textSecondary.copy(alpha = 0.45f)
+        null -> palette.warning
+    }
+    val relativeUsed = remember(lastConnectedMs) { formatRelativeTime(lastConnectedMs) }
 
     Column(
         modifier = Modifier
@@ -424,56 +477,55 @@ private fun HostCard(
             .background(palette.surface)
             .border(1.dp, palette.border, RoundedCornerShape(16.dp))
             .clickable(enabled = !isConnecting, onClick = onConnect)
-            .padding(14.dp),
+            .padding(start = 14.dp, end = 10.dp, top = 12.dp, bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(if (isTailscale) palette.accentContainer else palette.surfaceElevated),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = when {
-                        isTailscale -> Icons.Default.VpnLock
-                        isLan -> Icons.Default.Wifi
-                        else -> Icons.Default.Dns
-                    },
-                    contentDescription = null,
-                    tint = if (isTailscale) palette.accent else palette.warning,
-                    modifier = Modifier.size(20.dp)
+            Box(modifier = Modifier.size(42.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .align(Alignment.Center)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(if (isTailscale) palette.accentContainer else palette.surfaceElevated),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = when {
+                            isTailscale -> Icons.Default.VpnLock
+                            isLan -> Icons.Default.Wifi
+                            else -> Icons.Default.Dns
+                        },
+                        contentDescription = null,
+                        tint = if (isTailscale) palette.accent else palette.warning,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                // Live TCP reachability status dot.
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .align(Alignment.BottomEnd)
+                        .clip(CircleShape)
+                        .background(palette.surface)
+                        .padding(1.5.dp)
+                        .clip(CircleShape)
+                        .background(statusDotColor)
                 )
             }
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = profile.label,
-                        color = palette.textPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (isTailscale) {
-                        HostBadge(text = "TAILSCALE", fg = palette.accent, bg = palette.accentContainer)
-                    } else if (isLan) {
-                        HostBadge(text = "LAN", fg = palette.warning, bg = palette.warning.copy(alpha = 0.16f))
-                    }
-                    HostBadge(
-                        text = if (profile.authType == AuthType.PRIVATE_KEY) "KEY" else "PWD",
-                        fg = palette.textSecondary,
-                        bg = palette.surfaceElevated
-                    )
-                }
+                Text(
+                    text = profile.label,
+                    color = palette.textPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = profile.endpoint,
@@ -484,6 +536,7 @@ private fun HostCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            Spacer(modifier = Modifier.width(6.dp))
             Box(
                 modifier = Modifier
                     .size(34.dp)
@@ -506,69 +559,115 @@ private fun HostCard(
                     )
                 }
             }
+            Box {
+                IconButton(
+                    onClick = { showMenu = true },
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "Host options",
+                        tint = palette.textSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                DropdownMenu(
+                    expanded = showMenu,
+                    onDismissRequest = { showMenu = false },
+                    containerColor = palette.surfaceElevated
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Edit host", color = palette.textPrimary) },
+                        leadingIcon = {
+                            Icon(Icons.Default.Edit, null, tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+                        },
+                        onClick = {
+                            showMenu = false
+                            onEdit()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Delete host", color = palette.error) },
+                        leadingIcon = {
+                            Icon(Icons.Default.DeleteOutline, null, tint = palette.error, modifier = Modifier.size(18.dp))
+                        },
+                        onClick = {
+                            showMenu = false
+                            onDelete()
+                        }
+                    )
+                }
+            }
         }
 
-        // Quiet action row at bottom of card (edit / delete).
+        // Sleek compact metadata row: badges on left, relative last-used time on right.
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .background(palette.background.copy(alpha = 0.55f))
-                .padding(horizontal = 6.dp, vertical = 2.dp),
+            modifier = Modifier.fillMaxWidth().padding(end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.End
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable(onClick = onEdit)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Edit,
-                    contentDescription = "Edit host",
-                    tint = palette.textSecondary,
-                    modifier = Modifier.size(14.dp)
-                )
-                Text("Edit", color = palette.textSecondary, fontSize = 12.sp)
+            if (isTailscale) {
+                HostBadge(text = "TAILSCALE", fg = palette.accent, bg = palette.accentContainer)
+            } else if (isLan) {
+                HostBadge(text = "LAN", fg = palette.warning, bg = palette.warning.copy(alpha = 0.16f))
             }
-            Spacer(modifier = Modifier.width(4.dp))
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable(onClick = onDelete)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.DeleteOutline,
-                    contentDescription = "Delete host",
-                    tint = palette.error.copy(alpha = 0.85f),
-                    modifier = Modifier.size(14.dp)
-                )
-                Text("Delete", color = palette.error.copy(alpha = 0.85f), fontSize = 12.sp)
-            }
+            HostBadge(
+                text = if (profile.authType == AuthType.PRIVATE_KEY) "KEY" else "PWD",
+                fg = palette.textSecondary,
+                bg = palette.surfaceElevated
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            Text(
+                text = when {
+                    relativeUsed != null -> relativeUsed
+                    reachable == true -> "Online"
+                    reachable == false -> "Unreachable"
+                    else -> "Checking..."
+                },
+                color = when {
+                    reachable == true -> palette.accent
+                    else -> palette.textSecondary
+                },
+                fontSize = 11.sp,
+                maxLines = 1,
+                softWrap = false
+            )
         }
+    }
+}
+
+private fun formatRelativeTime(timestampMs: Long?): String? {
+    if (timestampMs == null || timestampMs <= 0L) return null
+    val diffSec = ((System.currentTimeMillis() - timestampMs) / 1000L).coerceAtLeast(0L)
+    return when {
+        diffSec < 60 -> "Just now"
+        diffSec < 3600 -> "${diffSec / 60}m ago"
+        diffSec < 86400 -> "${diffSec / 3600}h ago"
+        else -> "${diffSec / 86400}d ago"
     }
 }
 
 @Composable
 private fun HostBadge(text: String, fg: Color, bg: Color) {
-    Text(
-        text = text,
-        color = fg,
-        fontSize = 9.sp,
-        fontFamily = FontFamily.Monospace,
-        fontWeight = FontWeight.Bold,
-        letterSpacing = 0.4.sp,
+    Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(4.dp))
+            .height(22.dp)
+            .clip(RoundedCornerShape(6.dp))
             .background(bg)
-            .padding(horizontal = 5.dp, vertical = 1.dp)
-    )
+            .padding(horizontal = 7.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            color = fg,
+            fontSize = 9.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.4.sp,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
 }
 
 @Composable
@@ -577,6 +676,7 @@ private fun QuickSettingCard(
     title: String,
     value: String,
     swatchColors: List<Color>?,
+    trailingBadge: String? = null,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
@@ -591,7 +691,9 @@ private fun QuickSettingCard(
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(22.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -602,7 +704,15 @@ private fun QuickSettingCard(
                 modifier = Modifier.size(18.dp)
             )
             if (!swatchColors.isNullOrEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(
+                    modifier = Modifier
+                        .height(22.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(palette.background)
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
                     swatchColors.forEach { color ->
                         Box(
                             modifier = Modifier
@@ -611,6 +721,25 @@ private fun QuickSettingCard(
                                 .background(color)
                         )
                     }
+                }
+            } else if (!trailingBadge.isNullOrEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .height(22.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(palette.accentContainer)
+                        .padding(horizontal = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = trailingBadge,
+                        color = palette.accent,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }
@@ -712,7 +841,7 @@ private fun HostFormContent(
             value = name,
             onValueChange = { name = it },
             label = { Text("Label (optional)") },
-            placeholder = { Text("Fedora (Tailscale)", color = palette.textSecondary) },
+            placeholder = { Text("Home PC", color = palette.textSecondary) },
             singleLine = true,
             shape = RoundedCornerShape(12.dp),
             colors = fieldColors,
@@ -754,7 +883,7 @@ private fun HostFormContent(
             value = username,
             onValueChange = { username = it.trim() },
             label = { Text("Username") },
-            placeholder = { Text("seppe", color = palette.textSecondary) },
+            placeholder = { Text("username", color = palette.textSecondary) },
             singleLine = true,
             shape = RoundedCornerShape(12.dp),
             colors = fieldColors,

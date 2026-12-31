@@ -1,6 +1,7 @@
 package com.seppe.mobileterminal.ssh
 
 import android.content.Context
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -10,7 +11,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import net.schmizz.sshj.SSHClient
 import net.schmizz.sshj.common.KeyType
 import net.schmizz.sshj.common.SecurityUtils
@@ -32,23 +35,46 @@ sealed interface ConnectionState {
     data class Error(val message: String) : ConnectionState
 }
 
+data class HostKeyPrompt(
+    val hostname: String,
+    val port: Int,
+    val algorithm: String,
+    val fingerprint: String,
+    val previousFingerprint: String?,
+    val isMismatch: Boolean
+)
+
 /**
- * Trust-On-First-Use (TOFU) host key verifier persisted in SharedPreferences.
- * Accepts unknown hosts on first connect and blocks mismatched fingerprints afterwards.
+ * Interactive Trust-On-First-Use (TOFU) host key verifier persisted in SharedPreferences.
+ * Prompts the user with the SHA-256 fingerprint before trusting an unknown or changed key.
  */
-private class TofuHostKeyVerifier(context: Context) : HostKeyVerifier {
+private class TofuHostKeyVerifier(
+    context: Context,
+    private val onPrompt: (HostKeyPrompt) -> Boolean
+) : HostKeyVerifier {
     private val prefs = context.getSharedPreferences("ssh_known_hosts", Context.MODE_PRIVATE)
 
     override fun verify(hostname: String, port: Int, key: PublicKey): Boolean {
-        val entryKey = "$hostname:$port:${KeyType.fromKey(key)}"
+        val algorithm = KeyType.fromKey(key).toString()
+        val entryKey = "$hostname:$port:$algorithm"
         val fingerprint = SecurityUtils.getFingerprint(key)
         val known = prefs.getString(entryKey, null)
-        return if (known == null) {
+        if (known == fingerprint) return true
+
+        val accepted = onPrompt(
+            HostKeyPrompt(
+                hostname = hostname,
+                port = port,
+                algorithm = algorithm,
+                fingerprint = fingerprint,
+                previousFingerprint = known,
+                isMismatch = known != null
+            )
+        )
+        if (accepted) {
             prefs.edit().putString(entryKey, fingerprint).apply()
-            true
-        } else {
-            known == fingerprint
         }
+        return accepted
     }
 
     override fun findExistingAlgorithms(hostname: String, port: Int): List<String> = emptyList()
@@ -89,6 +115,21 @@ object SshSessionManager {
     private val _passwordPromptDetected = MutableStateFlow(false)
     val passwordPromptDetected: StateFlow<Boolean> = _passwordPromptDetected.asStateFlow()
 
+    private val _isAlternateScreen = MutableStateFlow(false)
+    val isAlternateScreen: StateFlow<Boolean> = _isAlternateScreen.asStateFlow()
+
+    private val _pendingHostKey = MutableStateFlow<HostKeyPrompt?>(null)
+    val pendingHostKey: StateFlow<HostKeyPrompt?> = _pendingHostKey.asStateFlow()
+
+    @Volatile
+    private var hostKeyDecision: CompletableDeferred<Boolean>? = null
+
+    fun respondToHostKeyPrompt(trust: Boolean) {
+        _pendingHostKey.value = null
+        hostKeyDecision?.complete(trust)
+        hostKeyDecision = null
+    }
+
     private val _commandHistory = MutableStateFlow<List<String>>(emptyList())
     val commandHistory: StateFlow<List<String>> = _commandHistory.asStateFlow()
 
@@ -126,7 +167,19 @@ object SshSessionManager {
 
             try {
                 val client = SSHClient().apply {
-                    addHostKeyVerifier(TofuHostKeyVerifier(context.applicationContext))
+                    addHostKeyVerifier(
+                        TofuHostKeyVerifier(context.applicationContext) { prompt ->
+                            val deferred = CompletableDeferred<Boolean>()
+                            hostKeyDecision = deferred
+                            _pendingHostKey.value = prompt
+                            runBlocking {
+                                withTimeoutOrNull(120_000L) { deferred.await() } ?: false
+                            }.also {
+                                _pendingHostKey.value = null
+                                hostKeyDecision = null
+                            }
+                        }
+                    )
                     connectTimeout = 15_000
                     timeout = 0
                 }
@@ -229,14 +282,17 @@ object SshSessionManager {
                     val ansiSnapshot: String
                     val plainSnapshot: String
                     val isPrompt: Boolean
+                    val altScreen: Boolean
                     synchronized(parserLock) {
                         ansiSnapshot = outputParser.append(chunk)
                         plainSnapshot = TerminalOutputParser.stripSgr(ansiSnapshot)
                         isPrompt = outputParser.isPasswordPrompt()
+                        altScreen = outputParser.isAlternateScreen()
                     }
                     _ansiOutput.value = ansiSnapshot
                     _outputText.value = plainSnapshot
                     _passwordPromptDetected.value = isPrompt
+                    _isAlternateScreen.value = altScreen
                 }
             } catch (_: Exception) {
                 // Stream closed during disconnect or network drop.
@@ -409,6 +465,7 @@ object SshSessionManager {
         _ansiOutput.value = ""
         _outputText.value = ""
         _passwordPromptDetected.value = false
+        _isAlternateScreen.value = false
     }
 
     fun disconnect(context: Context? = null) {
@@ -441,6 +498,10 @@ object SshSessionManager {
         prevRemoteCwd = ""
         _remoteCwd.value = "~"
         _passwordPromptDetected.value = false
+        _isAlternateScreen.value = false
+        _pendingHostKey.value = null
+        hostKeyDecision?.complete(false)
+        hostKeyDecision = null
         if (resetState) {
             _connectionState.value = ConnectionState.Disconnected
         }

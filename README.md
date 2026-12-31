@@ -152,3 +152,15 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ## Project Idea & Roadmap
 
 See [IDEA.md](IDEA.md) for the original design notes and v2 ideas (multiple tabs / `tmux` switcher, built-in SFTP browser, Mosh roaming).
+
+## Security
+
+- **Interactive host-key verification (TOFU):** PocketSH prompts you with the server's **SHA-256 fingerprint** on first connect and shows a prominent warning if a saved host key ever changes.
+- **Encrypted storage:** Saved host credentials are encrypted on-device with `EncryptedSharedPreferences` backed by the Android Keystore.
+- **No password history or learning:** Smart password mode disables keyboard learning and excludes entered passwords from command history.
+
+## Contributing & License
+
+- Contributions welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) (`development` → `master` branch flow).
+- Licensed under the [MIT License](LICENSE).
+- Third-party credits (including **Maple Mono NF** under SIL OFL 1.1 and **Rosé Pine** under MIT) are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

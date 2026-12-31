@@ -13,9 +13,16 @@ data class CustomFontEntry(
     val filePath: String
 )
 
+data class SnippetItem(
+    val command: String,
+    val autoSend: Boolean = false,
+    val pinned: Boolean = false
+)
+
 /**
  * Lightweight SharedPreferences store for non-secret UI customization:
- * active theme ID, imported custom themes, font size/custom fonts, quick snippets, and history.
+ * active theme ID, imported custom themes, font size/custom fonts, quick snippets,
+ * command history, and last-connected timestamps per host profile.
  */
 class AppPreferences(context: Context) {
     private val prefs = context.getSharedPreferences("mobile_terminal_prefs", Context.MODE_PRIVATE)
@@ -91,17 +98,48 @@ class AppPreferences(context: Context) {
         prefs.edit().putString(KEY_CUSTOM_FONTS, arr.toString()).apply()
     }
 
-    fun loadSnippets(): List<String> {
+    /**
+     * Backward-compatible loader: accepts both legacy string arrays and object arrays
+     * containing `{ command, autoSend, pinned }`.
+     */
+    fun loadSnippets(): List<SnippetItem> {
         val raw = prefs.getString(KEY_SNIPPETS, null) ?: return DEFAULT_SNIPPETS
         return runCatching {
             val arr = JSONArray(raw)
-            List(arr.length()) { i -> arr.getString(i) }.filter { it.isNotBlank() }
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i)
+                    if (obj != null) {
+                        val cmd = obj.optString("command")
+                        if (cmd.isNotBlank()) {
+                            add(
+                                SnippetItem(
+                                    command = cmd,
+                                    autoSend = obj.optBoolean("autoSend", false),
+                                    pinned = obj.optBoolean("pinned", false)
+                                )
+                            )
+                        }
+                    } else {
+                        val str = arr.optString(i)
+                        if (str.isNotBlank()) {
+                            add(SnippetItem(command = str))
+                        }
+                    }
+                }
+            }
         }.getOrElse { DEFAULT_SNIPPETS }
     }
 
-    fun saveSnippets(snippets: List<String>) {
+    fun saveSnippets(snippets: List<SnippetItem>) {
         val arr = JSONArray()
-        snippets.forEach { arr.put(it) }
+        snippets.forEach { s ->
+            val obj = JSONObject()
+            obj.put("command", s.command)
+            obj.put("autoSend", s.autoSend)
+            obj.put("pinned", s.pinned)
+            arr.put(obj)
+        }
         prefs.edit().putString(KEY_SNIPPETS, arr.toString()).apply()
     }
 
@@ -119,6 +157,27 @@ class AppPreferences(context: Context) {
         prefs.edit().putString(KEY_HISTORY, arr.toString()).apply()
     }
 
+    fun loadLastConnected(): Map<String, Long> {
+        val raw = prefs.getString(KEY_LAST_CONNECTED, null) ?: return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            buildMap {
+                obj.keys().forEach { key ->
+                    val ts = obj.optLong(key, 0L)
+                    if (ts > 0L) put(key, ts)
+                }
+            }
+        }.getOrElse { emptyMap() }
+    }
+
+    fun markHostConnected(profileId: String, timestampMs: Long = System.currentTimeMillis()) {
+        val updated = loadLastConnected().toMutableMap()
+        updated[profileId] = timestampMs
+        val obj = JSONObject()
+        updated.forEach { (k, v) -> obj.put(k, v) }
+        prefs.edit().putString(KEY_LAST_CONNECTED, obj.toString()).apply()
+    }
+
     companion object {
         private const val KEY_ACTIVE_THEME_ID = "active_theme_id"
         private const val KEY_CUSTOM_THEMES = "custom_themes"
@@ -127,17 +186,18 @@ class AppPreferences(context: Context) {
         private const val KEY_CUSTOM_FONTS = "custom_fonts"
         private const val KEY_SNIPPETS = "quick_snippets"
         private const val KEY_HISTORY = "command_history"
+        private const val KEY_LAST_CONNECTED = "last_connected_map"
         private const val MAX_HISTORY = 100
         const val DEFAULT_FONT_ID = "default_mono"
 
         val DEFAULT_SNIPPETS = listOf(
-            "ls -la",
-            "git status",
-            "git diff",
-            "docker ps",
-            "tmux attach",
-            "pwd",
-            "clear"
+            SnippetItem("ls -la", autoSend = true, pinned = true),
+            SnippetItem("git status", autoSend = true, pinned = true),
+            SnippetItem("git diff"),
+            SnippetItem("docker ps"),
+            SnippetItem("tmux attach"),
+            SnippetItem("pwd", autoSend = true),
+            SnippetItem("clear", autoSend = true)
         )
     }
 }

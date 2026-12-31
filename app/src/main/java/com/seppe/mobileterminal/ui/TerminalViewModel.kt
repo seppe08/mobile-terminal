@@ -1,16 +1,25 @@
 package com.seppe.mobileterminal.ui
 
 import android.app.Application
+import android.content.Intent
 import android.graphics.Typeface
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.content.res.ResourcesCompat
+import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.AndroidViewModel
+import com.seppe.mobileterminal.MainActivity
 import com.seppe.mobileterminal.R
+import kotlinx.coroutines.Dispatchers
 import java.io.File
+import java.net.InetSocketAddress
+import java.net.Socket
 import androidx.lifecycle.viewModelScope
 import com.seppe.mobileterminal.ssh.ConnectionProfile
 import com.seppe.mobileterminal.ssh.ConnectionState
+import com.seppe.mobileterminal.ssh.HostKeyPrompt
 import com.seppe.mobileterminal.ssh.ProfileStore
 import com.seppe.mobileterminal.ssh.SshSessionManager
 import com.seppe.mobileterminal.ui.theme.RosePinePalette
@@ -55,6 +64,7 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
 
     init {
         SshSessionManager.seedCommandHistory(appPrefs.loadHistory())
+        syncLauncherShortcuts()
     }
 
     val connectionState: StateFlow<ConnectionState> = SshSessionManager.connectionState
@@ -64,6 +74,20 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
     val remoteCwd: StateFlow<String> = SshSessionManager.remoteCwdFlow
     val commandHistory: StateFlow<List<String>> = SshSessionManager.commandHistory
     val passwordPromptDetected: StateFlow<Boolean> = SshSessionManager.passwordPromptDetected
+    val isAlternateScreen: StateFlow<Boolean> = SshSessionManager.isAlternateScreen
+    val pendingHostKey: StateFlow<HostKeyPrompt?> = SshSessionManager.pendingHostKey
+
+    fun respondToHostKeyPrompt(trust: Boolean) {
+        SshSessionManager.respondToHostKeyPrompt(trust)
+    }
+
+    fun sendTuiEscapeQuit() {
+        SshSessionManager.sendRawBytes("\u001B\u001B:qa!\r".toByteArray(StandardCharsets.UTF_8))
+    }
+
+    fun sendRawString(text: String) {
+        SshSessionManager.sendRawBytes(text.toByteArray(StandardCharsets.UTF_8))
+    }
 
     private val _customThemes = MutableStateFlow(appPrefs.loadCustomThemes())
     private val _activeThemeId = MutableStateFlow(appPrefs.loadActiveThemeId())
@@ -105,8 +129,20 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         loadTypefaceFor(_customFonts.value, _activeFontId.value)
     )
 
-    private val _snippets = MutableStateFlow(appPrefs.loadSnippets())
-    val snippets: StateFlow<List<String>> = _snippets.asStateFlow()
+    private val _snippets = MutableStateFlow(sortSnippets(appPrefs.loadSnippets()))
+    val snippets: StateFlow<List<SnippetItem>> = _snippets.asStateFlow()
+
+    private val _lastConnected = MutableStateFlow(appPrefs.loadLastConnected())
+    val lastConnected: StateFlow<Map<String, Long>> = _lastConnected.asStateFlow()
+
+    private val _hostReachability = MutableStateFlow<Map<String, Boolean?>>(emptyMap())
+    val hostReachability: StateFlow<Map<String, Boolean?>> = _hostReachability.asStateFlow()
+
+    private val _ptyCols = MutableStateFlow(44)
+    val ptyCols: StateFlow<Int> = _ptyCols.asStateFlow()
+
+    private var historyRecallIndex = -1
+    private var lastRecalledText: String? = null
 
     private val _savedProfiles = MutableStateFlow(profileStore.loadProfiles())
     val savedProfiles: StateFlow<List<ConnectionProfile>> = _savedProfiles.asStateFlow()
@@ -158,8 +194,54 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
 
     fun updateComposerText(text: String) {
         _composerText.value = text
+        if (lastRecalledText != null && text != lastRecalledText) {
+            historyRecallIndex = -1
+            lastRecalledText = null
+        }
         if (text.isEmpty() && _pathSuggestions.value.isNotEmpty()) {
             dismissSuggestions()
+        }
+    }
+
+    /**
+     * Cycles backward/forward through saved command history directly inside the composer
+     * when the composer is empty or already displaying a recalled entry. Returns true if handled.
+     */
+    fun recallHistory(directionUp: Boolean): Boolean {
+        if (isPasswordMode.value || _altSticky.value || _ctrlSticky.value) return false
+        val current = _composerText.value
+        val isEmpty = current.isEmpty()
+        val isRecalling = lastRecalledText != null && current == lastRecalledText
+        if (!isEmpty && !isRecalling) return false
+
+        val history = commandHistory.value
+        if (history.isEmpty()) return false
+
+        if (directionUp) {
+            val nextIdx = if (historyRecallIndex == -1) {
+                history.lastIndex
+            } else {
+                (historyRecallIndex - 1).coerceAtLeast(0)
+            }
+            historyRecallIndex = nextIdx
+            val entry = history[nextIdx]
+            lastRecalledText = entry
+            pushComposerText(entry, entry.length)
+            return true
+        } else {
+            if (historyRecallIndex == -1) return false
+            val nextIdx = historyRecallIndex + 1
+            if (nextIdx >= history.size) {
+                historyRecallIndex = -1
+                lastRecalledText = null
+                pushComposerText("", 0)
+            } else {
+                historyRecallIndex = nextIdx
+                val entry = history[nextIdx]
+                lastRecalledText = entry
+                pushComposerText(entry, entry.length)
+            }
+            return true
         }
     }
 
@@ -455,19 +537,52 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         }.getOrNull() ?: Typeface.MONOSPACE
     }
 
-    fun addSnippet(command: String) {
+    fun addSnippet(command: String, autoSend: Boolean = false) {
         val trimmed = command.trim()
         if (trimmed.isEmpty()) return
-        val updated = (_snippets.value.filterNot { it == trimmed } + trimmed).takeLast(30)
+        val existing = _snippets.value.firstOrNull { it.command == trimmed }
+        val item = existing?.copy(autoSend = autoSend) ?: SnippetItem(command = trimmed, autoSend = autoSend)
+        val updated = sortSnippets((_snippets.value.filterNot { it.command == trimmed } + item).takeLast(30))
+        _snippets.value = updated
+        appPrefs.saveSnippets(updated)
+    }
+
+    fun toggleSnippetPinned(command: String) {
+        val updated = sortSnippets(
+            _snippets.value.map { if (it.command == command) it.copy(pinned = !it.pinned) else it }
+        )
+        _snippets.value = updated
+        appPrefs.saveSnippets(updated)
+    }
+
+    fun toggleSnippetAutoSend(command: String) {
+        val updated = _snippets.value.map {
+            if (it.command == command) it.copy(autoSend = !it.autoSend) else it
+        }
         _snippets.value = updated
         appPrefs.saveSnippets(updated)
     }
 
     fun removeSnippet(command: String) {
-        val updated = _snippets.value.filterNot { it == command }
+        val updated = _snippets.value.filterNot { it.command == command }
         _snippets.value = updated
         appPrefs.saveSnippets(updated)
     }
+
+    fun useSnippet(snippet: SnippetItem) {
+        dismissSuggestions()
+        historyRecallIndex = -1
+        lastRecalledText = null
+        if (snippet.autoSend && connectionState.value is ConnectionState.Connected && !isPasswordMode.value) {
+            SshSessionManager.sendCommand(snippet.command, isPassword = false)
+            appPrefs.saveHistory(SshSessionManager.commandHistory.value)
+        } else {
+            pushComposerText(snippet.command, snippet.command.length)
+        }
+    }
+
+    private fun sortSnippets(list: List<SnippetItem>): List<SnippetItem> =
+        list.sortedByDescending { it.pinned }
 
     fun clearCommandHistory() {
         SshSessionManager.clearCommandHistory()
@@ -483,6 +598,8 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         val text = _composerText.value
         val passwordMode = isPasswordMode.value
         dismissSuggestions()
+        historyRecallIndex = -1
+        lastRecalledText = null
         pushComposerText("", 0)
         _manualPasswordMode.value = false
         SshSessionManager.sendCommand(text, isPassword = passwordMode)
@@ -504,6 +621,7 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun resizePty(cols: Int, rows: Int) {
+        _ptyCols.value = cols.coerceIn(20, 240)
         SshSessionManager.resizePty(cols, rows)
     }
 
@@ -514,6 +632,9 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
     fun connect(profile: ConnectionProfile, secret: String, passphrase: String = "") {
         profileStore.saveProfile(profile, if (profile.saveSecret) secret else null)
         _savedProfiles.value = profileStore.loadProfiles()
+        appPrefs.markHostConnected(profile.id)
+        _lastConnected.value = appPrefs.loadLastConnected()
+        syncLauncherShortcuts()
         _showTerminalAfterDrop.value = true
         SshSessionManager.connect(
             context = getApplication(),
@@ -521,6 +642,59 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
             secret = secret,
             passphrase = passphrase
         )
+    }
+
+    fun connectByProfileId(profileId: String) {
+        val profile = _savedProfiles.value.firstOrNull { it.id == profileId } ?: return
+        val stored = profileStore.loadSecret(profile.id)
+        if (stored.isNotEmpty()) {
+            connect(profile, stored)
+        }
+    }
+
+    /**
+     * Runs quick non-blocking TCP reachability checks against saved hosts so the home screen
+     * can display a subtle online/offline dot without waiting on full SSH handshakes.
+     */
+    fun probeSavedHosts() {
+        val profiles = _savedProfiles.value
+        if (profiles.isEmpty()) return
+        val pending = profiles.associate { it.id to null as Boolean? }
+        _hostReachability.value = pending
+        profiles.forEach { profile ->
+            viewModelScope.launch(Dispatchers.IO) {
+                val reachable = runCatching {
+                    Socket().use { socket ->
+                        socket.connect(InetSocketAddress(profile.host, profile.port), 900)
+                    }
+                    true
+                }.getOrDefault(false)
+                _hostReachability.value = _hostReachability.value.toMutableMap().apply {
+                    put(profile.id, reachable)
+                }
+            }
+        }
+    }
+
+    private fun syncLauncherShortcuts() {
+        runCatching {
+            val app = getApplication<Application>()
+            val profiles = _savedProfiles.value.take(3)
+            val shortcuts = profiles.map { profile ->
+                val intent = Intent(app, MainActivity::class.java).apply {
+                    action = Intent.ACTION_VIEW
+                    putExtra(MainActivity.EXTRA_PROFILE_ID, profile.id)
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                }
+                ShortcutInfoCompat.Builder(app, "host_${profile.id}")
+                    .setShortLabel(profile.label.take(18))
+                    .setLongLabel("Connect to ${profile.label}")
+                    .setIcon(IconCompat.createWithResource(app, R.mipmap.ic_launcher))
+                    .setIntent(intent)
+                    .build()
+            }
+            ShortcutManagerCompat.setDynamicShortcuts(app, shortcuts)
+        }
     }
 
     fun reconnectLast(): Boolean {
@@ -547,6 +721,7 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
     fun deleteProfile(profileId: String) {
         profileStore.deleteProfile(profileId)
         _savedProfiles.value = profileStore.loadProfiles()
+        syncLauncherShortcuts()
     }
 
     fun disconnect() {

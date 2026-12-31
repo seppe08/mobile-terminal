@@ -1,5 +1,6 @@
 package com.seppe.mobileterminal.ui
 
+import android.content.Intent
 import android.graphics.Typeface
 import android.net.Uri
 import android.widget.Toast
@@ -26,12 +27,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarOutline
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -217,7 +222,7 @@ fun ThemePickerSheet(
 
             themes.forEach { p ->
                 val selected = p.id == currentPalette.id
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
@@ -228,63 +233,113 @@ fun ThemePickerSheet(
                             shape = RoundedCornerShape(12.dp)
                         )
                         .clickable { onSelect(p.id) }
-                        .padding(horizontal = 12.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(p.background)
-                            .border(0.5.dp, p.border, RoundedCornerShape(6.dp))
-                            .padding(horizontal = 6.dp, vertical = 5.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        listOf(p.ansi[1], p.ansi[2], p.ansi[3], p.ansi[4], p.ansi[5]).forEach { swatch ->
-                            Box(
-                                modifier = Modifier
-                                    .size(9.dp)
-                                    .clip(CircleShape)
-                                    .background(swatch)
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = p.displayName,
-                            color = palette.textPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (p.isBuiltIn) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Built-in",
-                                color = palette.textSecondary,
-                                fontSize = 11.sp
+                                text = p.displayName,
+                                color = palette.textPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                            if (p.isBuiltIn) {
+                                Text(
+                                    text = "Built-in",
+                                    color = palette.textSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
                         }
-                    }
-                    if (!p.isBuiltIn) {
                         IconButton(
-                            onClick = { onDeleteTheme(p.id) },
+                            onClick = {
+                                val json = ThemeJsonCodec.toJson(p, pretty = true)
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "application/json"
+                                    putExtra(Intent.EXTRA_SUBJECT, "${p.displayName} theme for PocketSH")
+                                    putExtra(Intent.EXTRA_TEXT, json)
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, "Share theme JSON"))
+                            },
                             modifier = Modifier.size(30.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.DeleteOutline,
-                                contentDescription = "Delete theme",
+                                imageVector = Icons.Default.Share,
+                                contentDescription = "Share theme JSON",
                                 tint = palette.textSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        if (!p.isBuiltIn) {
+                            IconButton(
+                                onClick = { onDeleteTheme(p.id) },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.DeleteOutline,
+                                    contentDescription = "Delete theme",
+                                    tint = palette.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        if (selected) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = "Selected",
+                                tint = palette.accent,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
                     }
-                    if (selected) {
-                        Icon(
-                            imageVector = Icons.Default.Check,
-                            contentDescription = "Selected",
-                            tint = palette.accent,
-                            modifier = Modifier.size(18.dp)
+
+                    // Mini colored ANSI terminal preview.
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(p.background)
+                            .border(0.5.dp, p.border, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "~/code",
+                            color = p.ansi[4],
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
+                        )
+                        Text(
+                            text = "main",
+                            color = p.ansi[5],
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
+                        )
+                        Text(
+                            text = ">>",
+                            color = p.ansi[3],
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "ok",
+                            color = p.ansi[2],
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
+                        )
+                        Text(
+                            text = "err",
+                            color = p.ansi[1],
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
                         )
                     }
                 }
@@ -429,15 +484,18 @@ fun CommandHistorySheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SnippetsSheet(
-    snippets: List<String>,
-    onAdd: (String) -> Unit,
+    snippets: List<SnippetItem>,
+    onAdd: (String, Boolean) -> Unit,
+    onTogglePin: (String) -> Unit,
+    onToggleAutoSend: (String) -> Unit,
     onRemove: (String) -> Unit,
-    onUse: (String) -> Unit,
+    onUse: (SnippetItem) -> Unit,
     onDismiss: () -> Unit
 ) {
     val palette = LocalTerminalPalette.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var newSnippet by remember { mutableStateOf("") }
+    var newAutoSend by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -457,13 +515,19 @@ fun SnippetsSheet(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Quick Snippets (Strip Page 2)",
-                    color = palette.textPrimary,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f)
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Quick Snippets",
+                        color = palette.textPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Star to pin first · Bolt runs instantly on tap",
+                        color = palette.textSecondary,
+                        fontSize = 11.sp
+                    )
+                }
                 IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
                     Icon(
                         imageVector = Icons.Default.Close,
@@ -473,7 +537,7 @@ fun SnippetsSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -498,12 +562,33 @@ fun SnippetsSheet(
                 )
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (newAutoSend) palette.warning.copy(alpha = 0.2f) else palette.background)
+                        .border(
+                            1.dp,
+                            if (newAutoSend) palette.warning else palette.border,
+                            RoundedCornerShape(10.dp)
+                        )
+                        .clickable { newAutoSend = !newAutoSend },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Bolt,
+                        contentDescription = "Toggle auto-send",
+                        tint = if (newAutoSend) palette.warning else palette.textSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(if (newSnippet.isNotBlank()) palette.accent else palette.surfaceElevated)
                         .clickable(enabled = newSnippet.isNotBlank()) {
-                            onAdd(newSnippet)
+                            onAdd(newSnippet, newAutoSend)
                             newSnippet = ""
+                            newAutoSend = false
                         },
                     contentAlignment = Alignment.Center
                 ) {
@@ -520,9 +605,9 @@ fun SnippetsSheet(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 300.dp)
+                    .heightIn(max = 320.dp)
             ) {
-                items(snippets, key = { it }) { snippet ->
+                items(snippets, key = { it.command }) { snippet ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -531,27 +616,49 @@ fun SnippetsSheet(
                                 onUse(snippet)
                                 onDismiss()
                             }
-                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                            .padding(horizontal = 6.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = snippet,
+                            text = snippet.command,
                             color = palette.textPrimary,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 13.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).padding(start = 4.dp)
                         )
                         IconButton(
-                            onClick = { onRemove(snippet) },
-                            modifier = Modifier.size(32.dp)
+                            onClick = { onTogglePin(snippet.command) },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (snippet.pinned) Icons.Default.Star else Icons.Default.StarOutline,
+                                contentDescription = "Pin snippet",
+                                tint = if (snippet.pinned) palette.warning else palette.textSecondary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { onToggleAutoSend(snippet.command) },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Bolt,
+                                contentDescription = "Toggle auto-send",
+                                tint = if (snippet.autoSend) palette.accent else palette.textSecondary.copy(alpha = 0.5f),
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { onRemove(snippet.command) },
+                            modifier = Modifier.size(30.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.DeleteOutline,
                                 contentDescription = "Remove snippet",
                                 tint = palette.textSecondary,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(17.dp)
                             )
                         }
                     }
@@ -568,6 +675,7 @@ fun FontPickerSheet(
     customFonts: List<CustomFontEntry>,
     activeFontId: String,
     fontSizeSp: Float,
+    currentCols: Int,
     onAdjustFontSize: (Float) -> Unit,
     onSelectFont: (String) -> Unit,
     onImportFont: (Uri) -> Result<CustomFontEntry>,
@@ -627,10 +735,10 @@ fun FontPickerSheet(
                     modifier = Modifier.weight(1f)
                 )
                 Text(
-                    text = "${fontSizeSp.toInt()}sp",
+                    text = "${fontSizeSp.toInt()} · $currentCols cols",
                     color = palette.accent,
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
