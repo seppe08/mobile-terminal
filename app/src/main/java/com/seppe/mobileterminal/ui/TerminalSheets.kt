@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -40,6 +41,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -115,7 +118,8 @@ fun ThemePickerSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = palette.surface,
-        contentColor = palette.textPrimary
+        contentColor = palette.textPrimary,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = palette.border) }
     ) {
         Column(
             modifier = Modifier
@@ -310,7 +314,8 @@ fun CommandHistorySheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = palette.surface,
-        contentColor = palette.textPrimary
+        contentColor = palette.textPrimary,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = palette.border) }
     ) {
         Column(
             modifier = Modifier
@@ -438,7 +443,8 @@ fun SnippetsSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = palette.surface,
-        contentColor = palette.textPrimary
+        contentColor = palette.textPrimary,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = palette.border) }
     ) {
         Column(
             modifier = Modifier
@@ -591,7 +597,8 @@ fun FontPickerSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = palette.surface,
-        contentColor = palette.textPrimary
+        contentColor = palette.textPrimary,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = palette.border) }
     ) {
         Column(
             modifier = Modifier
@@ -619,39 +626,58 @@ fun FontPickerSheet(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f)
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = " − ",
-                        color = palette.accent,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(palette.background)
-                            .border(1.dp, palette.border, RoundedCornerShape(6.dp))
-                            .clickable { onAdjustFontSize(-1f) }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                    Text(
-                        text = "${fontSizeSp.toInt()}sp",
-                        color = palette.textPrimary,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 13.sp
-                    )
-                    Text(
-                        text = " + ",
-                        color = palette.accent,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(palette.background)
-                            .border(1.dp, palette.border, RoundedCornerShape(6.dp))
-                            .clickable { onAdjustFontSize(1f) }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                }
+                Text(
+                    text = "${fontSizeSp.toInt()}sp",
+                    color = palette.accent,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(palette.accentContainer)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+
+            // Smooth slider + fine step control for dialing in exact terminal density.
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.background)
+                    .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "A",
+                    color = palette.textSecondary,
+                    fontSize = 11.sp,
+                    modifier = Modifier.clickable { onAdjustFontSize(-1f) }.padding(4.dp)
+                )
+                Slider(
+                    value = fontSizeSp,
+                    onValueChange = { next ->
+                        val stepped = kotlin.math.round(next)
+                        val delta = stepped - fontSizeSp
+                        if (delta != 0f) onAdjustFontSize(delta)
+                    },
+                    valueRange = 10f..18f,
+                    steps = 7,
+                    colors = SliderDefaults.colors(
+                        thumbColor = palette.accent,
+                        activeTrackColor = palette.accent,
+                        inactiveTrackColor = palette.surfaceElevated
+                    ),
+                    modifier = Modifier.weight(1f).padding(horizontal = 6.dp)
+                )
+                Text(
+                    text = "A",
+                    color = palette.textPrimary,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable { onAdjustFontSize(1f) }.padding(4.dp)
+                )
             }
 
             Row(

@@ -13,11 +13,18 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -492,7 +499,11 @@ fun TerminalScreen(
         }
 
         // Inline status banner for reconnecting or dropped connection (keeps previous output visible).
-        if (connectionState is ConnectionState.Error || connectionState is ConnectionState.Connecting) {
+        AnimatedVisibility(
+            visible = connectionState is ConnectionState.Error || connectionState is ConnectionState.Connecting,
+            enter = fadeIn() + slideInVertically { -it / 2 },
+            exit = fadeOut() + slideOutVertically { -it / 2 }
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -514,14 +525,14 @@ fun TerminalScreen(
                     },
                     color = if (connectionState is ConnectionState.Connecting) palette.accent else palette.error,
                     fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = terminalFontFamily,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
                 if (connectionState is ConnectionState.Error) {
                     TextButton(onClick = { viewModel.reconnectLast() }) {
-                        Text("Reconnect", color = palette.accent, fontSize = 12.sp)
+                        Text("Reconnect", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                     TextButton(onClick = { viewModel.returnToHosts() }) {
                         Text("Hosts", color = palette.textSecondary, fontSize = 12.sp)
@@ -550,14 +561,46 @@ fun TerminalScreen(
                     is ConnectionState.Error -> "Not connected\n${connectionState.message}"
                     else -> "Disconnected"
                 }
-                Text(
-                    text = placeholderText,
-                    color = palette.textSecondary,
-                    style = outputTextStyle,
+                Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 8.dp, vertical = 8.dp)
-                )
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = placeholderText,
+                        color = palette.textSecondary,
+                        style = outputTextStyle
+                    )
+                    if (isConnected) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.horizontalScroll(rememberScrollState())
+                        ) {
+                            listOf("ls -la", "git status", "pwd").forEach { starter ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(palette.surface)
+                                        .border(1.dp, palette.border, RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            viewModel.insertIntoComposer(starter)
+                                            showKeyboard()
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        text = starter,
+                                        color = palette.accent,
+                                        fontFamily = terminalFontFamily,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             } else {
                 // Placing verticalScroll inside SelectionContainer lets long-press drag selection
                 // and native Copy/Select All work reliably without a competing clickable handler.
@@ -578,21 +621,26 @@ fun TerminalScreen(
                 }
             }
 
-            if (!isNearBottom && outputText.isNotEmpty()) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = !isNearBottom && outputText.isNotEmpty(),
+                enter = fadeIn() + slideInVertically { it / 2 },
+                exit = fadeOut() + slideOutVertically { it / 2 },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(10.dp)
+            ) {
                 Row(
                     modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(10.dp)
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(18.dp))
                         .background(palette.surfaceElevated.copy(alpha = 0.96f))
-                        .border(1.dp, palette.border, RoundedCornerShape(16.dp))
+                        .border(1.dp, palette.accent.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
                         .clickable {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             coroutineScope.launch {
                                 outputScroll.animateScrollTo(outputScroll.maxValue)
                             }
                         }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -606,7 +654,7 @@ fun TerminalScreen(
                         text = "Latest",
                         color = palette.textPrimary,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             }
@@ -677,6 +725,26 @@ fun TerminalScreen(
             HorizontalDivider(color = palette.border, thickness = 0.5.dp)
         }
 
+        // Smoothly animated border color for password / sticky modifier states.
+        val composerBorderColor by animateColorAsState(
+            targetValue = when {
+                isPasswordMode -> palette.warning
+                ctrlSticky || altSticky -> palette.accent
+                else -> palette.border
+            },
+            animationSpec = tween(durationMillis = 180),
+            label = "composer_border"
+        )
+        val lockTint by animateColorAsState(
+            targetValue = when {
+                autoPasswordDetected -> palette.warning
+                isPasswordMode -> palette.accent
+                else -> palette.textSecondary
+            },
+            animationSpec = tween(durationMillis = 180),
+            label = "lock_tint"
+        )
+
         // Refined pill-style command composer using native EditText for rock-solid Gboard compatibility.
         Row(
             modifier = Modifier
@@ -696,11 +764,7 @@ fun TerminalScreen(
                 Icon(
                     imageVector = if (isPasswordMode) Icons.Default.Lock else Icons.Default.LockOpen,
                     contentDescription = "Password mode",
-                    tint = when {
-                        autoPasswordDetected -> palette.warning
-                        isPasswordMode -> palette.accent
-                        else -> palette.textSecondary
-                    },
+                    tint = lockTint,
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -709,16 +773,12 @@ fun TerminalScreen(
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 38.dp, max = maxComposerHeight)
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(19.dp))
                     .background(palette.background)
                     .border(
-                        width = if (isPasswordMode || ctrlSticky || altSticky) 1.25.dp else 1.dp,
-                        color = when {
-                            isPasswordMode -> palette.warning
-                            ctrlSticky || altSticky -> palette.accent
-                            else -> palette.border
-                        },
-                        shape = RoundedCornerShape(18.dp)
+                        width = if (isPasswordMode || ctrlSticky || altSticky) 1.35.dp else 1.dp,
+                        color = composerBorderColor,
+                        shape = RoundedCornerShape(19.dp)
                     )
                     .padding(horizontal = 14.dp, vertical = 6.dp),
                 contentAlignment = Alignment.CenterStart
@@ -992,23 +1052,34 @@ fun TerminalScreen(
                                 .fillMaxHeight()
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(palette.background)
-                                .border(1.dp, palette.accent.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                                .border(1.dp, palette.accent.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
                                 .clickable { showSnippetsSheet = true }
                                 .padding(horizontal = 10.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Add,
-                                contentDescription = "Manage snippets",
-                                tint = palette.accent,
-                                modifier = Modifier.size(16.dp)
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = "Manage snippets",
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Add",
+                                    color = palette.accent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // Tiny subtle 2-dot indicator so users immediately know the strip is swipeable.
+            // Smooth animated 2-dot indicator so users immediately know the strip is swipeable.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1018,13 +1089,23 @@ fun TerminalScreen(
             ) {
                 repeat(2) { idx ->
                     val selected = pagerState.currentPage == idx
+                    val pillWidth by animateDpAsState(
+                        targetValue = if (selected) 16.dp else 5.dp,
+                        animationSpec = tween(durationMillis = 180),
+                        label = "dot_width"
+                    )
+                    val dotColor by animateColorAsState(
+                        targetValue = if (selected) palette.accent else palette.border,
+                        animationSpec = tween(durationMillis = 180),
+                        label = "dot_color"
+                    )
                     Box(
                         modifier = Modifier
                             .padding(horizontal = 3.dp)
-                            .width(if (selected) 14.dp else 4.dp)
+                            .width(pillWidth)
                             .height(3.dp)
                             .clip(RoundedCornerShape(2.dp))
-                            .background(if (selected) palette.accent else palette.border)
+                            .background(dotColor)
                     )
                 }
             }
@@ -1101,16 +1182,28 @@ private fun StripKeyChip(
     onClick: () -> Unit
 ) {
     val palette = LocalTerminalPalette.current
-    val bg = if (active) palette.accent else palette.surfaceElevated
-    val fg = if (active) palette.background else palette.textPrimary
-    val border = if (active) palette.accent else palette.border
+    val bg by animateColorAsState(
+        targetValue = if (active) palette.accent else palette.surfaceElevated,
+        animationSpec = tween(durationMillis = 120),
+        label = "chip_bg"
+    )
+    val fg by animateColorAsState(
+        targetValue = if (active) palette.background else palette.textPrimary,
+        animationSpec = tween(durationMillis = 120),
+        label = "chip_fg"
+    )
+    val border by animateColorAsState(
+        targetValue = if (active) palette.accent else palette.border,
+        animationSpec = tween(durationMillis = 120),
+        label = "chip_border"
+    )
 
     Box(
         modifier = modifier
             .fillMaxHeight()
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(7.dp))
             .background(bg)
-            .border(1.dp, border, RoundedCornerShape(6.dp))
+            .border(1.dp, border, RoundedCornerShape(7.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 2.dp),
         contentAlignment = Alignment.Center

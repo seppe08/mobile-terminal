@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.seppe.mobileterminal.MainActivity
+import com.seppe.mobileterminal.R
 
 /**
  * Keeps the SSH process alive when the user switches apps or briefly locks the screen.
@@ -65,9 +66,9 @@ class SshForegroundService : Service() {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("SSH Connected")
+            .setContentTitle("PocketSH Connected")
             .setContentText(target)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setSmallIcon(R.drawable.ic_stat_terminal)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openIntent)

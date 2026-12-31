@@ -1,4 +1,4 @@
-# Mobile Terminal
+# PocketSH
 
 A **portrait-only Android SSH client** built around a **command-composer** workflow instead of a cramped, shrunken desktop terminal.
 
@@ -138,7 +138,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
    sudo systemctl enable --now sshd
    ```
 2. Connect on the same Wi-Fi using your PC's LAN IP, or pair both devices with **Tailscale** / **WireGuard** to reach your PC securely over 4G/5G.
-3. On first connection, Mobile Terminal saves the host's SSH key fingerprint using Trust-On-First-Use (TOFU).
+3. On first connection, PocketSH saves the host's SSH key fingerprint using Trust-On-First-Use (TOFU).
 
 ---
 
