@@ -180,6 +180,17 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
     private val _showTerminalAfterDrop = MutableStateFlow(false)
     val showTerminalAfterDrop: StateFlow<Boolean> = _showTerminalAfterDrop.asStateFlow()
 
+    private val _viewingHosts = MutableStateFlow(false)
+    val viewingHosts: StateFlow<Boolean> = _viewingHosts.asStateFlow()
+
+    fun openHostsWithoutDisconnect() {
+        _viewingHosts.value = true
+    }
+
+    fun resumeActiveSession() {
+        _viewingHosts.value = false
+    }
+
     fun toggleCtrl() {
         _ctrlSticky.value = !_ctrlSticky.value
     }
@@ -635,6 +646,7 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         appPrefs.markHostConnected(profile.id)
         _lastConnected.value = appPrefs.loadLastConnected()
         syncLauncherShortcuts()
+        _viewingHosts.value = false
         _showTerminalAfterDrop.value = true
         SshSessionManager.connect(
             context = getApplication(),
@@ -704,6 +716,7 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
             _showTerminalAfterDrop.value = false
             return false
         }
+        _viewingHosts.value = false
         SshSessionManager.connect(
             context = getApplication(),
             profile = profile,
@@ -714,6 +727,7 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
 
     fun returnToHosts() {
         _showTerminalAfterDrop.value = false
+        _viewingHosts.value = true
     }
 
     fun loadSecretFor(profileId: String): String = profileStore.loadSecret(profileId)
@@ -731,6 +745,7 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         dismissSuggestions()
         _composerText.value = ""
         _showTerminalAfterDrop.value = false
+        _viewingHosts.value = false
         SshSessionManager.disconnect(getApplication())
     }
 }

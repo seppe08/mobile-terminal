@@ -17,6 +17,7 @@ import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
@@ -59,6 +60,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
@@ -292,6 +294,11 @@ fun TerminalScreen(
         }
     }
 
+    // System Back button/gesture returns to the Hosts screen while keeping the SSH session running.
+    BackHandler {
+        viewModel.openHostsWithoutDisconnect()
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -300,14 +307,28 @@ fun TerminalScreen(
             .navigationBarsPadding()
             .imePadding()
     ) {
-        // Upgraded status bar: pulsing dot, host + live cwd pill, sticky badge, history & menu.
+        // Upgraded status bar: back (keeps SSH running), pulsing dot, host + cwd, history & menu.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(palette.surface)
-                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                .padding(start = 2.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            IconButton(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    viewModel.openHostsWithoutDisconnect()
+                },
+                modifier = Modifier.size(34.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back to hosts (keep session running)",
+                    tint = palette.textSecondary,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
             Box(
                 modifier = Modifier
                     .size(8.dp)

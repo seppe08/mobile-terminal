@@ -65,14 +65,19 @@ class MainActivity : ComponentActivity() {
                 val connectionState by vm.connectionState.collectAsState()
                 val activeProfile by vm.activeProfile.collectAsState()
                 val showAfterDrop by vm.showTerminalAfterDrop.collectAsState()
+                val viewingHosts by vm.viewingHosts.collectAsState()
                 val outputText by vm.outputText.collectAsState()
                 val pendingHostKey by vm.pendingHostKey.collectAsState()
 
-                val profileForTerminal = when (val state = connectionState) {
-                    is ConnectionState.Connected -> state.profile
-                    is ConnectionState.Error -> if (showAfterDrop) activeProfile else null
-                    is ConnectionState.Connecting -> if (showAfterDrop && outputText.isNotEmpty()) activeProfile else null
-                    else -> null
+                val profileForTerminal = if (viewingHosts) {
+                    null
+                } else {
+                    when (val state = connectionState) {
+                        is ConnectionState.Connected -> state.profile
+                        is ConnectionState.Error -> if (showAfterDrop) activeProfile else null
+                        is ConnectionState.Connecting -> if (showAfterDrop && outputText.isNotEmpty()) activeProfile else null
+                        else -> null
+                    }
                 }
 
                 if (profileForTerminal != null) {

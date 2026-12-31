@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
@@ -107,6 +108,9 @@ fun ConnectScreen(
     val ptyCols by viewModel.ptyCols.collectAsState()
     val lastConnected by viewModel.lastConnected.collectAsState()
     val hostReachability by viewModel.hostReachability.collectAsState()
+    val activeProfile by viewModel.activeProfile.collectAsState()
+    val remoteCwd by viewModel.remoteCwd.collectAsState()
+    val connectedProfile = (connectionState as? ConnectionState.Connected)?.profile
 
     LaunchedEffect(savedProfiles.size) {
         viewModel.probeSavedHosts()
@@ -243,6 +247,79 @@ fun ConnectScreen(
             }
         }
 
+        // Active session card: jump right back into a live background SSH session with one tap.
+        AnimatedVisibility(
+            visible = connectedProfile != null,
+            enter = fadeIn() + slideInVertically { -it / 2 },
+            exit = fadeOut()
+        ) {
+            connectedProfile?.let { live ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(palette.accentContainer.copy(alpha = 0.55f))
+                        .border(1.25.dp, palette.success.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
+                        .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            viewModel.resumeActiveSession()
+                        }
+                        .padding(start = 14.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(palette.success)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Active session · ${live.label}",
+                            color = palette.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${live.username} · $remoteCwd · Running",
+                            color = palette.success,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.success)
+                            .padding(horizontal = 11.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "Resume",
+                            color = palette.background,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    IconButton(
+                        onClick = { viewModel.disconnect() },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.LinkOff,
+                            contentDescription = "Disconnect active session",
+                            tint = palette.error,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                }
+            }
+        }
+
         // Hosts-first layout when profiles exist so launching feels instantaneous.
         if (savedProfiles.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -274,13 +351,19 @@ fun ConnectScreen(
                     }
                 }
                 savedProfiles.forEach { profile ->
+                    val isLive = connectedProfile?.id == profile.id
                     HostCard(
                         profile = profile,
-                        reachable = hostReachability[profile.id],
+                        isLiveSession = isLive,
+                        reachable = if (isLive) true else hostReachability[profile.id],
                         lastConnectedMs = lastConnected[profile.id],
                         isConnecting = isConnecting,
                         onConnect = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            if (isLive || (activeProfile?.id == profile.id && connectionState is ConnectionState.Connected)) {
+                                viewModel.resumeActiveSession()
+                                return@HostCard
+                            }
                             val stored = viewModel.loadSecretFor(profile.id)
                             if (stored.isNotEmpty()) {
                                 viewModel.connect(profile, stored)
@@ -451,6 +534,7 @@ fun ConnectScreen(
 @Composable
 private fun HostCard(
     profile: ConnectionProfile,
+    isLiveSession: Boolean,
     reachable: Boolean?,
     lastConnectedMs: Long?,
     isConnecting: Boolean,
@@ -606,6 +690,9 @@ private fun HostCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            if (isLiveSession) {
+                HostBadge(text = "LIVE", fg = palette.background, bg = palette.success)
+            }
             if (isTailscale) {
                 HostBadge(text = "TAILSCALE", fg = palette.accent, bg = palette.accentContainer)
             } else if (isLan) {
