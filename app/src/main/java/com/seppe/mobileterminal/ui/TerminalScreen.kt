@@ -250,12 +250,21 @@ fun TerminalScreen(
         label = "dot_alpha"
     )
 
-    // Only auto-scroll if the user is already near the bottom, so reading/selecting logs stays steady.
+    // Keep output pinned to the bottom (so the new prompt stays visible after large outputs like `ls -la`)
+    // until the user actively scrolls upward; re-engage when scrolling back down or tapping Latest.
+    var followOutput by remember { mutableStateOf(true) }
     val isNearBottom by remember {
-        derivedStateOf { outputScroll.maxValue - outputScroll.value < 140 }
+        derivedStateOf { outputScroll.maxValue - outputScroll.value < 120 }
     }
-    LaunchedEffect(outputText.length) {
-        if (isNearBottom) {
+    LaunchedEffect(outputScroll.isScrollInProgress, isNearBottom) {
+        if (outputScroll.isScrollInProgress) {
+            followOutput = isNearBottom
+        } else if (isNearBottom) {
+            followOutput = true
+        }
+    }
+    LaunchedEffect(outputScroll.maxValue, outputText.length) {
+        if (followOutput) {
             outputScroll.scrollTo(outputScroll.maxValue)
         }
     }
@@ -793,6 +802,7 @@ fun TerminalScreen(
                         .border(1.dp, palette.accent.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
                         .clickable {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            followOutput = true
                             coroutineScope.launch {
                                 outputScroll.animateScrollTo(outputScroll.maxValue)
                             }
@@ -1118,6 +1128,7 @@ fun TerminalScreen(
             IconButton(
                 onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    followOutput = true
                     viewModel.sendCurrentCommand()
                     clearComposerNow()
                     showKeyboard()

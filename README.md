@@ -6,6 +6,18 @@ Designed for comfortable one-handed use with your regular soft keyboard (**Gboar
 
 ---
 
+## Screenshots
+
+| Hosts Launcher | ANSI Colors & Git Log | `Tab` Path Suggestions |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/home.jpg" width="230" alt="PocketSH hosts launcher" /> | <img src="docs/screenshots/git-log.jpg" width="230" alt="ANSI colors and git log" /> | <img src="docs/screenshots/tab-complete.jpg" width="230" alt="Tab path suggestions" /> |
+
+| 1→4 Row Dynamic Composer | Rosé Pine & Custom Themes | Maple Mono NF & Font Sizing |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/composer.jpg" width="230" alt="4-row command composer" /> | <img src="docs/screenshots/themes.jpg" width="230" alt="Theme picker with ANSI preview" /> | <img src="docs/screenshots/fonts.jpg" width="230" alt="Font picker and column count" /> |
+
+---
+
 ## Layout
 
 ```text
@@ -149,9 +161,12 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ---
 
-## Project Idea & Roadmap
+## Roadmap
 
-See [IDEA.md](IDEA.md) for the original design notes and v2 ideas (multiple tabs / `tmux` switcher, built-in SFTP browser, Mosh roaming).
+- Multiple concurrent SSH tabs / `tmux` session switcher
+- Built-in SFTP file browser over the active SSH connection
+- Optional biometric lock for saved host credentials
+- Mosh support for seamless Wi-Fi ↔ cellular roaming
 
 ## Security
 

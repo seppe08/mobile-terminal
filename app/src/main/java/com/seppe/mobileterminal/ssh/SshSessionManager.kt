@@ -432,8 +432,9 @@ object SshSessionManager {
 
     private fun toShellPathExpr(rawPath: String): String {
         return when {
-            rawPath == "~" -> "\"\$HOME\""
+            rawPath == "~" || rawPath == "\$HOME" -> "\"\$HOME\""
             rawPath.startsWith("~/") -> "\"\$HOME\"/" + singleQuote(rawPath.removePrefix("~/"))
+            rawPath.startsWith("\$HOME/") -> "\"\$HOME\"/" + singleQuote(rawPath.removePrefix("\$HOME/"))
             else -> singleQuote(rawPath)
         }
     }
